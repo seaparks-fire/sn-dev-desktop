@@ -2,7 +2,7 @@ import path from 'path';
 import fs from 'fs';
 import {
   app, BrowserWindow, WebContentsView, ipcMain, session, shell, clipboard, Notification, powerMonitor, globalShortcut,
-  dialog, Menu, Tray, nativeImage, nativeTheme, screen,
+  dialog, Menu, Tray, nativeImage, nativeTheme, screen, net,
 } from 'electron';
 import { loadConfig, saveConfig, configPath, Config, Env } from './config';
 import { SCHEMA, DEFAULTS, SettingKey, validate, validateEnvs, parseAccelerator, matches, toElectronAccelerator, ShortcutAction, SHORTCUT_ACTIONS } from './settings';
@@ -23,6 +23,7 @@ import { EnvTabs, Shortcut, partitionFor } from './tabs';
 import { resolveAddress } from './address';
 import { exportData, importData } from './backup';
 import { startUpdater, UpdateState } from './updater';
+import { Meeting, Mail, meetingsFromLabels, meetingsFromIcs, parseMailItems, nextMeeting, currentMeeting, READ_CALENDAR, READ_INBOX } from './calendar';
 
 // Heights shared with the renderer (it draws these strips; web views sit below them).
 const L = { sidebar: 200, header: 44, tabstrip: 34, toolbar: 38, bookmarks: 30, banner: 30, panelHead: 40, handle: 6 };
@@ -72,6 +73,12 @@ const state = {
   atf: null as null | { env: string; suite: string; pct: number; status: string; result?: unknown; error?: string },
   selfTest: null as null | { running: boolean; results: { env: string; checks: Check[] }[] },
   focusSession: null as null | { until: string; minutes: number; jobNumber?: string },
+  meetings: [] as Meeting[],
+  calendar: { source: null as null | 'outlook' | 'ics', status: '', updated: null as string | null },
+  inbox: [] as Mail[],
+  inboxStatus: '',
+  feed: [] as { id: string; app: WebAppName; title: string; body: string; at: string }[],
+  pausedForMeeting: null as null | { jobSysId: string; jobNumber: string; meetingId: string; title: string },
 };
 
 // ---------- helpers ----------
@@ -217,6 +224,7 @@ function appView(name: WebAppName): WebContentsView {
     if (m) titleCounts.add(name);
     if (titleCounts.has(name)) {
       unread[name] = m ? Number(m[1]) : 0;
+      if (name === 'outlook') scheduleInboxRead();
       push();
     }
   });
@@ -254,6 +262,11 @@ function appVisible(name: WebAppName) {
 
 // ---------- notifications ----------
 
+function manuallyMuted() {
+  const m = store.data.notify.muteUntil;
+  return !!m && Date.now() < new Date(m).getTime();
+}
+
 function muted() {
   const m = store.data.notify.muteUntil;
   if (m && Date.now() < new Date(m).getTime()) return true;
@@ -272,6 +285,9 @@ let focusTimer: NodeJS.Timeout | null = null;
 function startFocus(minutes: number, sysId?: string) {
   const job = sysId ? allJobs().find((j) => j.sysId === sysId) : undefined;
   if (job) { stopTimer(); store.data.time.push({ jobSysId: job.sysId, jobNumber: job.number, start: new Date().toISOString() }); store.save(); }
+  const next = nextMeeting(state.meetings, new Date());
+  const minsToMeeting = next ? (new Date(next.start).getTime() - Date.now()) / 60000 : Infinity;
+  if (next && minsToMeeting > 0 && minsToMeeting < minutes && cfg.endFocusBeforeMeetings) minutes = Math.max(1, Math.floor(minsToMeeting - 2));
   state.focusSession = { until: new Date(Date.now() + minutes * 60_000).toISOString(), minutes, jobNumber: job?.number };
   if (focusTimer) clearTimeout(focusTimer);
   focusTimer = setTimeout(() => endFocus(true), minutes * 60_000);
@@ -286,15 +302,16 @@ function endFocus(finished: boolean) {
   push();
 }
 
-type NotifyKind = 'outlook' | 'teams' | 'claude' | 'jobs';
-const NOTIFY_KEYS: Record<NotifyKind, ['notifyOutlook' | 'notifyTeams' | 'notifyClaude' | 'notifyJobs', 'soundOutlook' | 'soundTeams' | 'soundClaude' | 'soundJobs']> = {
-  outlook: ['notifyOutlook', 'soundOutlook'], teams: ['notifyTeams', 'soundTeams'], claude: ['notifyClaude', 'soundClaude'], jobs: ['notifyJobs', 'soundJobs'],
+type NotifyKind = 'outlook' | 'teams' | 'claude' | 'jobs' | 'meetings';
+const NOTIFY_KEYS: Record<NotifyKind, ['notifyOutlook' | 'notifyTeams' | 'notifyClaude' | 'notifyJobs' | 'notifyMeetings', 'soundOutlook' | 'soundTeams' | 'soundClaude' | 'soundJobs' | 'soundMeetings']> = {
+  outlook: ['notifyOutlook', 'soundOutlook'], teams: ['notifyTeams', 'soundTeams'], claude: ['notifyClaude', 'soundClaude'], jobs: ['notifyJobs', 'soundJobs'], meetings: ['notifyMeetings', 'soundMeetings'],
 };
 
 /** One place for every desktop alert: respects mute, per-kind on/off and the chosen sound. */
 function notify(kind: NotifyKind, title: string, body: string, onClick?: () => void, force = false): boolean {
   const [onKey, soundKey] = NOTIFY_KEYS[kind];
-  if (!force && (!cfg[onKey] || muted())) return false;
+  // "force" gets through focus sessions and quiet hours, but never past the on/off switch or a manual mute.
+  if (!cfg[onKey] || manuallyMuted() || (!force && muted())) return false;
   const sound = cfg[soundKey];
   const silent = sound !== 'system';
   if (isSmoke()) smoke.notifications.push({ kind, title, body, silent });
@@ -327,6 +344,11 @@ function onWebAppNotification(name: WebAppName, n: { title: string; body: string
   recentNotes.set(name, [...times, Date.now()]);
   if (times.length >= 8) { if (!titleCounts.has(name)) unread[name]++; push(); return id; }
   if (!titleCounts.has(name) && !appVisible(name)) { unread[name]++; push(); }
+  // Every message alert is kept on Today, so a toast you missed isn't lost (memory only, not saved to disk).
+  state.feed.unshift({ id, app: name, title: n.title, body: n.body, at: new Date().toISOString() });
+  state.feed = state.feed.slice(0, 50);
+  push();
+  if (name === 'outlook') scheduleInboxRead();
   if (cfg.quietWhenVisible && appVisible(name)) return id;
   notify(name, n.title || (name === 'teams' ? 'Teams' : name === 'outlook' ? 'Outlook' : 'Claude'), n.body, () => {
     void openWebApp(name).then(() => appViews.get(name)?.webContents.send('webapp:click', id));
@@ -339,6 +361,104 @@ async function openWebApp(name: WebAppName) {
   if (state.section === name) return;
   if (cfg.panelApps.includes(name)) await setPanel({ open: true, app: name });
   else await show(name);
+}
+
+// ---------- meetings and email (read from what Outlook shows you) ----------
+
+let calView: WebContentsView | null = null; // hidden: never shown, just keeps Outlook's day calendar open to read
+async function refreshCalendar() {
+  const today = new Date();
+  try {
+    if (cfg.calendarIcsUrl) {
+      const res = await net.fetch(cfg.calendarIcsUrl);
+      if (!res.ok) throw new Error(`calendar link returned ${res.status}`);
+      state.meetings = meetingsFromIcs(await res.text(), today);
+      state.calendar = { source: 'ics', status: `${state.meetings.length} today from your published calendar`, updated: new Date().toISOString() };
+    } else if (cfg.readCalendar) {
+      if (!calView) {
+        prepareAppSession(WEB_APPS.outlook.partition);
+        calView = new WebContentsView({ webPreferences: { partition: WEB_APPS.outlook.partition, backgroundThrottling: false } });
+        calView.webContents.setAudioMuted(true);
+        calView.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
+      }
+      const url = new URL('/calendar/view/day', cfg.outlookUrl).toString();
+      await calView.webContents.loadURL(url).catch(() => undefined);
+      // Outlook draws the calendar after loading; give it up to 20 s.
+      let labels: string[] = [];
+      for (let i = 0; i < 40 && !labels.length; i++) {
+        labels = await calView.webContents.executeJavaScript(READ_CALENDAR).catch(() => []);
+        if (!labels.length) await new Promise((r) => setTimeout(r, 500));
+      }
+      const host = new URL(calView.webContents.getURL() || url).host;
+      if (host !== new URL(url).host) {
+        state.calendar = { source: null, status: 'Sign in to Outlook in the side panel, then meetings will appear here.', updated: null };
+      } else {
+        state.meetings = meetingsFromLabels(labels, today);
+        state.calendar = { source: 'outlook', status: labels.length ? `${state.meetings.length} today, read from Outlook` : 'No meetings found in Outlook\'s calendar today (or its layout changed).', updated: new Date().toISOString() };
+      }
+    } else {
+      state.meetings = [];
+      state.calendar = { source: null, status: '', updated: null };
+    }
+  } catch (e) {
+    state.calendar = { ...state.calendar, status: `Couldn't read meetings: ${(e as Error).message}` };
+  }
+  push();
+}
+
+let inboxTimer: NodeJS.Timeout | null = null;
+function scheduleInboxRead() {
+  if (inboxTimer) return;
+  inboxTimer = setTimeout(() => { inboxTimer = null; void readInbox(); }, 3000);
+}
+async function readInbox() {
+  if (!cfg.readInbox) { state.inbox = []; state.inboxStatus = ''; return; }
+  const wc = appViews.get('outlook')?.webContents;
+  if (!wc) { state.inboxStatus = 'Open Outlook once to show your email here.'; return push(); }
+  const items = await wc.executeJavaScript(READ_INBOX).catch(() => null);
+  if (!items) return; // Outlook isn't showing a message list right now (e.g. you're in the calendar): keep the last one
+  const mail = parseMailItems(items);
+  state.inbox = mail.slice(0, 20);
+  state.inboxStatus = items.length && !mail.length ? 'Couldn\'t read Outlook\'s message list (its layout may have changed).' : '';
+  push();
+}
+
+// Meeting reminders, pausing the timer during meetings, ending focus before them. Runs every 20 s.
+const reminded = new Set<string>();
+function meetingTick(now = new Date()) {
+  const ms = state.meetings;
+  const next = nextMeeting(ms, now);
+  if (next && cfg.meetingReminderMinutes > 0) {
+    const mins = (new Date(next.start).getTime() - now.getTime()) / 60000;
+    if (mins > 0 && mins <= cfg.meetingReminderMinutes && !reminded.has(next.id)) {
+      reminded.add(next.id);
+      const at = new Date(next.start).toLocaleTimeString('en-AU', { hour: 'numeric', minute: '2-digit' });
+      notify('meetings', `${next.title} at ${at}`, `Starts in ${Math.max(1, Math.round(mins))} min${next.online ? ' · online meeting' : ''}`, () => void openWebApp(next.online ? 'teams' : 'outlook'), true);
+    }
+  }
+  if (state.focusSession && cfg.endFocusBeforeMeetings && next) {
+    const mins = (new Date(next.start).getTime() - now.getTime()) / 60000;
+    if (mins <= 2 && mins > -1) { endFocus(false); push(`Focus ended: ${next.title} is about to start.`); }
+  }
+  const cur = currentMeeting(ms, now);
+  const running = store.data.time.find((e) => !e.end);
+  if (cur && running && cfg.pauseTimerInMeetings && state.pausedForMeeting?.meetingId !== cur.id) {
+    stopTimer();
+    store.save();
+    state.pausedForMeeting = { jobSysId: running.jobSysId, jobNumber: running.jobNumber, meetingId: cur.id, title: cur.title };
+    push(`${cur.title} started, so your timer on ${running.jobNumber} is paused.`);
+  }
+  const p = state.pausedForMeeting;
+  if (p && !ms.some((m) => m.id === p.meetingId && new Date(m.end) > now)) {
+    state.pausedForMeeting = null;
+    notify('meetings', `${p.title} is over`, `Resume ${p.jobNumber}?`, () => {
+      const j = allJobs().find((x) => x.sysId === p.jobSysId);
+      if (j) { stopTimer(); store.data.time.push({ jobSysId: j.sysId, jobNumber: j.number, start: new Date().toISOString() }); store.save(); }
+      void show('today');
+    }, true);
+    push();
+  }
+  for (const id of reminded) if (!ms.some((m) => m.id === id)) reminded.delete(id);
 }
 
 // ---------- side panel ----------
@@ -718,6 +838,8 @@ function applySetting(key: SettingKey) {
       break;
     case 'panelApps': if (!cfg.panelApps.includes(store.data.panel.app)) void setPanel({ open: false }); break;
     case 'prodBanner': case 'panelSide': layout(); break;
+    case 'readCalendar': case 'calendarIcsUrl': void refreshCalendar(); break;
+    case 'readInbox': void readInbox(); break;
   }
   if (key === 'panelSide') store.data.panel.side = cfg.panelSide;
   if (key === 'panelWidth') store.data.panel.width = cfg.panelWidth;
@@ -768,6 +890,12 @@ function setupTray() {
 
 function startTimers() {
   restartSync();
+  setInterval(() => meetingTick(), 20_000);
+  setInterval(() => void refreshCalendar(), Math.max(2, cfg.calendarRefreshMinutes) * 60_000);
+  setInterval(() => void readInbox(), 2 * 60_000);
+  // A new day: re-read meetings just after midnight.
+  let day = new Date().getDate();
+  setInterval(() => { if (new Date().getDate() !== day) { day = new Date().getDate(); void refreshCalendar(); } }, 60_000);
 
   powerMonitor.on('lock-screen', () => {
     state.screenLocked = true;
@@ -996,6 +1124,16 @@ function registerIpc() {
       { type: 'separator' },
       { label: 'Notification options…', click: () => { win.webContents.send('shortcut', 'options:notify'); void show('settings'); } },
     ]).popup({ window: win });
+  });
+  handle('cal:refresh', () => refreshCalendar());
+  handle('inbox:refresh', () => readInbox());
+  handle('feed:clear', () => { state.feed = []; push(); });
+  handle('resume:paused', () => {
+    const p = state.pausedForMeeting;
+    const j = p && allJobs().find((x) => x.sysId === p.jobSysId);
+    state.pausedForMeeting = null;
+    if (j) { stopTimer(); store.data.time.push({ jobSysId: j.sysId, jobNumber: j.number, start: new Date().toISOString() }); store.save(); }
+    push();
   });
   handle('focus:start', (minutes: number, sysId?: string) => startFocus(Math.max(1, Math.min(240, Number(minutes) || cfg.focusMinutes)), sysId));
   handle('focus:end', () => endFocus(false));
@@ -1338,9 +1476,11 @@ app.whenReady().then(async () => {
   // Mail and chat need to be loaded for their notifications to arrive.
   if (cfg.loadAppsInBackground && !isSmoke()) {
     setTimeout(() => {
-      if (cfg.notifyOutlook) appView('outlook');
+      if (cfg.notifyOutlook || cfg.readInbox) appView('outlook');
       if (cfg.notifyTeams || cfg.presenceKeepAlive) appView('teams');
       layout();
+      void refreshCalendar();
+      setTimeout(() => void readInbox(), 15_000);
     }, 3000);
   }
 
@@ -1348,6 +1488,7 @@ app.whenReady().then(async () => {
     require('./smoke-hook').run({
       win, cfg, bw, state, store, tabs, appViews, smoke, unread, authBlocked,
       show, sync, analyse, pasteToClaude, setPanel, appView, runSelfTest, exportBackup, importBackup, layout,
+      refreshCalendar, readInbox, meetingTick,
     });
   }
 });

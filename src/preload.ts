@@ -8,7 +8,7 @@ const CHANNELS = new Set([
   'nav', 'address', 'zoom', 'print', 'find', 'find:stop', 'downloads:menu', 'openIn', 'retryLogin', 'copyUrl',
   'bm:add', 'bm:update', 'bm:open', 'bm:menu', 'bm:folder', 'history', 'history:open', 'history:clear',
   'panel:toggle', 'panel:close', 'panel:full', 'panel:drag', 'panel:resize', 'panel:menu', 'app:nav',
-  'notify:mute', 'notify:test', 'notify:menu', 'focus:start', 'focus:end',
+  'notify:mute', 'notify:test', 'notify:menu', 'focus:start', 'focus:end', 'cal:refresh', 'inbox:refresh', 'feed:clear', 'resume:paused',
   'work:sync', 'work:open', 'work:analyse', 'code:search', 'code:open',
   'todo:add', 'todo:toggle', 'todo:edit', 'todo:move', 'todo:delete', 'todo:clearDone', 'focus:toggle',
   'timer:start', 'timer:stop', 'note:set', 'text', 'copy',

@@ -28,6 +28,16 @@ A personal Windows app for ServiceNow development: your environments in tabs wit
 - The timer, and **Resume** for the job you were on before your meeting
 - Standup / end-of-day / timesheet text, clone warnings
 
+**Meetings and email on Today:**
+- Today's meetings, read from what Outlook's calendar shows you, or from a published `.ics` calendar link if your organisation allows it (that handles recurring meetings best)
+- Next meeting with a countdown, meeting load, and **dev time left**
+- A reminder before each meeting
+- Your job timer **pauses when a meeting starts** and offers **Resume** when it ends
+- Focus sessions end before meetings
+- Your unread email, read from Outlook's message list
+- A **Messages** feed of every Teams and email alert
+- Read-only and kept on your PC. It never uses Outlook's or Teams' sign-in tokens. If Microsoft changes the page layout, the cards say so rather than showing wrong data.
+
 **Focus sessions** (25 or 50 min, both adjustable): start the timer on a job, silence alerts, count down in the sidebar, and chime when done.
 
 **My work:** your `sc_task` and incidents from PROD, read-only.
@@ -97,7 +107,7 @@ A personal Windows app for ServiceNow development: your environments in tabs wit
 
 ## Developing
 
-- `npm test`: build, 12 unit tests, then **53 end-to-end checks** against `test/fake-sn.js` and `test/fake-bw.js`. It needs a display (`xvfb-run` on Linux). Set `SNDD_VERBOSE=1` for full results; screenshots are saved for each run.
+- `npm test`: build, 15 unit tests, then **59 end-to-end checks** against `test/fake-sn.js` and `test/fake-bw.js`. It needs a display (`xvfb-run` on Linux). Set `SNDD_VERBOSE=1` for full results; screenshots are saved for each run.
 - **Code layout:**
   - `src/main.ts`: windows, layout, IPC
   - `src/tabs.ts`: browser tabs

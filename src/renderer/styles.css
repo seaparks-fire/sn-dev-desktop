@@ -225,3 +225,17 @@ dialog.palette input:focus-visible { outline: none; }
 .pfoot { padding: 8px 16px; border-top: 1px solid var(--line); }
 
 @media (prefers-reduced-motion: reduce) { * { transition: none !important; animation: none !important; } }
+
+/* ---------- meetings, email, messages ---------- */
+.meetings li { display: flex; gap: 8px; align-items: baseline; }
+.meetings li.past { opacity: .5; }
+.meetings li.now { font-weight: 600; }
+.mtime { flex: 0 0 104px; color: var(--muted); font-size: 12px; font-variant-numeric: tabular-nums; }
+.mailrow { display: grid; grid-template-columns: 1fr auto; gap: 0 8px; width: 100%; text-align: left; border: 0; background: none; padding: 4px 6px; min-height: 0; }
+.mailrow:hover { background: var(--hover); }
+.mailrow .from { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.mailrow .from.unread { font-weight: 700; }
+.mailrow .subj { grid-column: 1 / -1; color: var(--text2); font-size: 12px; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.meetingnext { white-space: nowrap; overflow: hidden; }
+.meetingnext span:first-child { overflow: hidden; text-overflow: ellipsis; }
+.meetingnext.soon { color: var(--warn); }

@@ -106,3 +106,45 @@ test('backup: import merges without duplicating or overwriting', () => {
   assert.equal(added, 1);
   assert.throws(() => importData(base, '{"hello":1}'));
 });
+
+const cal = require('../dist/calendar');
+
+test('calendar: Outlook event labels in AU and US formats, all-day, junk', () => {
+  const day = new Date(2026, 11, 11);
+  const a = cal.parseEventLabel('Team standup, 9:00 am to 9:15 am, Friday, 11 December 2026, Microsoft Teams Meeting, Busy', day);
+  assert.equal(a.title, 'Team standup');
+  assert.equal(new Date(a.start).getHours(), 9);
+  assert.equal(new Date(a.end).getMinutes(), 15);
+  assert.ok(a.online);
+  const b = cal.parseEventLabel('Sprint review, 2 to 3:30 PM, Friday, December 11, 2026', day);
+  assert.equal(new Date(b.start).getHours(), 14);
+  assert.equal(new Date(b.end).getHours(), 15);
+  const c = cal.parseEventLabel('Late deploy, 23:30 to 00:30, Friday, 11 December 2026', day);
+  assert.ok(new Date(c.end) > new Date(c.start));
+  assert.ok(cal.parseEventLabel('Leave, all day, Friday, 11 December 2026', day).allDay);
+  assert.equal(cal.parseEventLabel('Search, button', day), null);
+});
+
+test('calendar: day load merges overlaps and counts dev time left', () => {
+  const at = (h, m = 0) => new Date(2026, 11, 11, h, m).toISOString();
+  const ms = [
+    { id: '1', title: 'A', start: at(9), end: at(10), allDay: false },
+    { id: '2', title: 'B', start: at(9, 30), end: at(10, 30), allDay: false },
+    { id: '3', title: 'C', start: at(14), end: at(15), allDay: false },
+    { id: '4', title: 'Leave', start: at(0), end: at(23, 59), allDay: true },
+  ];
+  const load = cal.dayLoad(ms, new Date(2026, 11, 11, 8), 8, 17);
+  assert.equal(load.meetingMinutes, 150);
+  assert.equal(load.freeMinutesLeft, 9 * 60 - 150);
+  assert.equal(cal.nextMeeting(ms, new Date(2026, 11, 11, 10, 45)).title, 'C');
+  assert.equal(cal.currentMeeting(ms, new Date(2026, 11, 11, 9, 45)).title, 'A');
+});
+
+test('mail: message list items parsed, unread detected, junk skipped', () => {
+  const m = cal.parseMailItems([
+    { label: 'Unread Sam Analyst RE: thing', text: 'Unread\nSam Analyst\nRE: thing\n10:42 am\nPreview text here', id: 'c1' },
+    { label: 'Pat', text: 'Pat Caller\nHello\nYesterday', id: 'c2' },
+    { label: '', text: 'just one line', id: 'c3' },
+  ]);
+  assert.deepEqual(m.map((x) => [x.from, x.subject, x.when, x.unread]), [['Sam Analyst', 'RE: thing', '10:42 am', true], ['Pat Caller', 'Hello', 'Yesterday', false]]);
+});

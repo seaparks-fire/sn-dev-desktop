@@ -118,6 +118,8 @@ export const DEFAULTS = {
   soundTeams: 'pop' as SoundName,
   notifyClaude: false,
   soundClaude: 'none' as SoundName,
+  notifyMeetings: true,
+  soundMeetings: 'chime' as SoundName,
   notifyJobs: true,
   soundJobs: 'ping' as SoundName,
   soundVolume: 80,
@@ -133,6 +135,13 @@ export const DEFAULTS = {
   loadAppsInBackground: true,
   presenceKeepAlive: true,
   presenceIdleMinutes: 15,
+  readCalendar: true,
+  calendarIcsUrl: '',
+  calendarRefreshMinutes: 10,
+  readInbox: true,
+  meetingReminderMinutes: 5,
+  pauseTimerInMeetings: true,
+  endFocusBeforeMeetings: true,
   // Claude
   claudeProjectUrl: 'https://claude.ai/projects',
   claudeAutoPaste: true,
@@ -244,6 +253,8 @@ export const SCHEMA: { id: string; title: string; items: SettingDef[] }[] = [
     { key: 'soundTeams', label: 'Teams sound', type: 'sound' },
     { key: 'notifyJobs', label: 'Jobs and ATF', type: 'bool' },
     { key: 'soundJobs', label: 'Jobs sound', type: 'sound' },
+    { key: 'notifyMeetings', label: 'Meeting reminders', type: 'bool' },
+    { key: 'soundMeetings', label: 'Meeting sound', type: 'sound' },
     { key: 'notifyClaude', label: 'Claude', type: 'bool' },
     { key: 'soundClaude', label: 'Claude sound', type: 'sound' },
     { key: 'soundVolume', label: 'Sound volume', type: 'number', min: 0, max: 100, step: 10, unit: '%', help: 'For the built-in sounds. "Windows sound" follows Windows.' },
@@ -260,6 +271,13 @@ export const SCHEMA: { id: string; title: string; items: SettingDef[] }[] = [
     { key: 'loadAppsInBackground', label: 'Load Outlook and Teams at startup', type: 'bool', help: 'Needed for notifications before you first open them.' },
     { key: 'presenceKeepAlive', label: 'Keep Teams Available while I\'m using the PC', type: 'bool' },
     { key: 'presenceIdleMinutes', label: 'Go Away after I\'m idle for', type: 'number', min: 1, max: 60, unit: 'min' },
+    { key: 'readCalendar', label: 'Show today\'s meetings on Today (read from Outlook\'s calendar)', type: 'bool', help: 'Reads what Outlook shows you, in your own session. Nothing leaves your PC.' },
+    { key: 'calendarIcsUrl', label: 'Or use a published calendar (.ics) link', type: 'url', help: 'Outlook › Settings › Calendar › Shared calendars › Publish a calendar, if your organisation allows it. Handles recurring meetings best.' },
+    { key: 'calendarRefreshMinutes', label: 'Refresh meetings every', type: 'number', min: 2, max: 60, unit: 'min' },
+    { key: 'readInbox', label: 'Show unread email on Today (read from Outlook\'s inbox list)', type: 'bool' },
+    { key: 'meetingReminderMinutes', label: 'Remind me before meetings', type: 'number', min: 0, max: 30, unit: 'min', help: '0 = no reminder.' },
+    { key: 'pauseTimerInMeetings', label: 'Pause my job timer when a meeting starts', type: 'bool', help: 'You\'re offered Resume when it ends.' },
+    { key: 'endFocusBeforeMeetings', label: 'End focus sessions 2 minutes before a meeting', type: 'bool' },
   ] },
   { id: 'claude', title: 'Claude', items: [
     { key: 'claudeProjectUrl', label: 'Claude Project address', type: 'url' },
@@ -320,6 +338,7 @@ export function validate(key: SettingKey, value: unknown, envIds: string[]): unk
       return value;
     }
     case 'url': {
+      if (key === 'calendarIcsUrl' && !value) return '';
       try { const u = new URL(String(value)); if (!/^https?:$/.test(u.protocol)) throw new Error(); } catch { throw new Error(`${d.label}: enter a full https:// address`); }
       return String(value);
     }

@@ -109,9 +109,26 @@ function start(cb) {
     if (url.pathname === '/test-no-codesearch') { log.noCodeSearchApi = true; return send(200, 'text/plain', 'ok'); }
     if (url.pathname === '/claude') return send(200, 'text/html', page('Claude', '<div contenteditable="true" id="composer" style="border:1px solid #999;min-height:80px;padding:8px"></div>'));
     if (url.pathname === '/claude-redirect') return send(302, 'text/plain', '', { location: url.searchParams.get('to') });
+    if (url.pathname === '/calendar/view/day') {
+      // Outlook-style accessibility labels, drawn a moment after load like the real thing.
+      const t = (ms) => new Date(Date.now() + ms).toLocaleTimeString('en-AU', { hour: 'numeric', minute: '2-digit' });
+      const d = new Date().toLocaleDateString('en-AU', { weekday: 'long', day: 'numeric', month: 'long', year: 'numeric' });
+      const labels = [
+        `Sprint planning, ${t(3 * 60e3)} to ${t(33 * 60e3)}, ${d}, Microsoft Teams Meeting, Busy`,
+        `Leave cover, all day, ${d}, Free`,
+      ];
+      return send(200, 'text/html', page('Calendar', '<div id="cal"></div>', `setTimeout(() => { for (const l of ${JSON.stringify(labels)}) { const b = document.createElement('div'); b.setAttribute('role', 'button'); b.setAttribute('aria-label', l); b.textContent = l.split(',')[0]; document.getElementById('cal').append(b); } }, 400);`));
+    }
+    if (url.pathname === '/cal.ics') {
+      const z = (d) => d.toISOString().replace(/[-:]/g, '').slice(0, 15) + 'Z';
+      const start = new Date(Date.now() + 60 * 60e3); start.setSeconds(0, 0);
+      const yesterday = new Date(start.getTime() - 86400e3);
+      return send(200, 'text/calendar', ['BEGIN:VCALENDAR', 'VERSION:2.0', 'BEGIN:VEVENT', 'UID:standup-1', `DTSTART:${z(yesterday)}`, `DTEND:${z(new Date(yesterday.getTime() + 15 * 60e3))}`, 'RRULE:FREQ=DAILY', 'SUMMARY:Daily standup', 'LOCATION:Microsoft Teams Meeting', 'END:VEVENT', 'END:VCALENDAR'].join('\r\n'));
+    }
     if (url.pathname === '/outlook' || url.pathname === '/teams') {
       const app = url.pathname.slice(1);
-      return send(200, 'text/html', page(app, `Fake ${app}`, `
+      const inbox = app === 'outlook' ? '<div role="listbox"><div role="option" aria-label="Unread Sam Analyst RE: allowance form" data-convid="c1">Sam Analyst<br>RE: allowance form<br>10:42 am<br>Can you check the cost centre default?</div><div role="option" aria-label="Pat Caller Contractor access" data-convid="c2">Pat Caller<br>Contractor access<br>Yesterday<br>Thanks, all working now.</div></div>' : '';
+      return send(200, 'text/html', page(app, `Fake ${app}${inbox}`, `
         setTimeout(() => {
           document.title = '(3) ${app}';
           window.lastNote = new Notification('${app === 'teams' ? 'Sam Analyst' : 'New email from Sam'}', { body: '${app === 'teams' ? 'Can you look at the allowance form?' : 'RE: allowance form'}' });

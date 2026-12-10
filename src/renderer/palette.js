@@ -61,6 +61,10 @@ function paletteItems(raw) {
   cmd('Copy end-of-day wrap', async () => api.call('copy', await api.call('text', 'wrap')), 'summary');
   cmd('Copy week timesheet', async () => api.call('copy', await api.call('text', 'week')), 'time hours');
   cmd('Stop timer', () => api.call('timer:stop'), 'time');
+  cmd('Refresh meetings', () => api.call('cal:refresh'), 'calendar');
+  cmd('Refresh email', () => api.call('inbox:refresh'), 'inbox mail');
+  for (const m of S.meetings) add('Meeting', `${m.allDay ? 'All day' : new Date(m.start).toLocaleTimeString('en-AU', { hour: 'numeric', minute: '2-digit' })} ${m.title}`, () => openApp(m.online ? 'teams' : 'outlook'), { keywords: 'meeting calendar' });
+  for (const m of S.inbox.slice(0, 15)) add('Email', `${m.from}: ${m.subject}`, () => openApp('outlook'), { keywords: 'mail ' + m.preview });
   cmd('Run self-test', () => { UI.optionsSection = 'selftest'; api.call('show', 'settings'); api.call('selftest'); }, 'diagnose check');
   cmd('Toggle bookmarks bar', () => api.call('key', { ctrl: true, shift: true, alt: false, code: 'KeyB', key: 'B' }), 'bookmarks');
 

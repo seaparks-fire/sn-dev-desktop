@@ -38,6 +38,25 @@ function greeting(now) {
   return hr < 12 ? 'Good morning' : hr < 17 ? 'Good afternoon' : 'Good evening';
 }
 
+const timeOf = (iso) => new Date(iso).toLocaleTimeString('en-AU', { hour: 'numeric', minute: '2-digit' });
+const minsUntil = (iso, now = new Date()) => Math.round((new Date(iso) - now) / 60000);
+const fmtMins = (m) => (m >= 60 ? `${Math.floor(m / 60)}h ${String(m % 60).padStart(2, '0')}m` : `${m} min`);
+const nextMeeting = (now = new Date()) => S.meetings.find((m) => !m.allDay && new Date(m.end) > now);
+const inMeeting = (now = new Date()) => S.meetings.find((m) => !m.allDay && new Date(m.start) <= now && new Date(m.end) > now);
+
+/** Meeting minutes today and free minutes left in the work day (same maths as the main process). */
+function dayLoad(now) {
+  const start = new Date(now.getFullYear(), now.getMonth(), now.getDate(), S.cfg.workStartHour).getTime();
+  const end = new Date(now.getFullYear(), now.getMonth(), now.getDate(), S.cfg.workEndHour).getTime();
+  const spans = S.meetings.filter((m) => !m.allDay).map((m) => [Math.max(start, +new Date(m.start)), Math.min(end, +new Date(m.end))]).filter(([a, b]) => b > a).sort((a, b) => a[0] - b[0]);
+  const merged = [];
+  for (const sp of spans) { const l = merged[merged.length - 1]; if (l && sp[0] <= l[1]) l[1] = Math.max(l[1], sp[1]); else merged.push([...sp]); }
+  const from = Math.max(+now, start);
+  let free = Math.max(0, end - from);
+  for (const [a, b] of merged) free -= Math.max(0, Math.min(b, end) - Math.max(a, from));
+  return { meeting: Math.round(merged.reduce((a, [x, y]) => a + (y - x), 0) / 60000), free: Math.round(Math.max(0, free) / 60000) };
+}
+
 /** One glance at the start of the day: what's urgent, what's waiting, and the one thing to do first. */
 function briefing(now) {
   const overdue = S.jobs.filter((j) => dueStatus(j, now) === 'overdue');
@@ -54,6 +73,14 @@ function briefing(now) {
     S.cfg.showBadges && S.unread.teams && h('span', { class: 'pill' }, plural(S.unread.teams, 'unread chat')),
     S.queue.length && h('span', { class: 'pill' }, `${S.queue.length} unassigned in your groups`),
   ].filter(Boolean);
+  const nm = nextMeeting(now);
+  const cur = inMeeting(now);
+  const load = dayLoad(now);
+  const meetingLine = S.calendar.source && (S.meetings.length || cur) ? h('div', { class: 'toolbar', style: 'margin:0' },
+    cur ? h('span', { class: 'pill p3' }, `In ${cur.title} until ${timeOf(cur.end)}`)
+      : nm ? h('span', { class: 'pill' + (minsUntil(nm.start, now) <= 15 ? ' p3' : '') }, `Next: ${nm.title} at ${timeOf(nm.start)} (in ${fmtMins(Math.max(0, minsUntil(nm.start, now)))})`) : h('span', { class: 'pill' }, 'No more meetings today'),
+    h('span', { class: 'pill' }, `${plural(S.meetings.filter((m) => !m.allDay).length, 'meeting')} · ${fmtMins(load.meeting)}`),
+    h('span', { class: 'pill' + (load.free < 90 ? ' p2' : '') }, `${fmtMins(load.free)} of dev time left`)) : null;
   // Suggest exactly one next step, so there's no deciding to do.
   const firstFocus = S.store.focus[0];
   const next = overdue[0] || today[0] || (firstFocus && firstFocus.startsWith('job:') && S.jobs.find((j) => j.sysId === firstFocus.slice(4))) || p1[0];
@@ -63,6 +90,8 @@ function briefing(now) {
       h('span', { class: 'muted' }, now.toLocaleDateString('en-AU', { weekday: 'long', day: 'numeric', month: 'long' }), ' · synced ', S.syncing ? 'now…' : ago(S.lastSync))),
     !S.bw.unlocked ? h('div', { class: 'toolbar', style: 'margin:0' }, h('span', {}, 'Unlock Bitwarden to log in and sync your jobs.'), h('button', { class: 'primary', onclick: openUnlock }, 'Unlock')) : null,
     h('div', { class: 'toolbar', style: 'margin:0' }, ...facts),
+    meetingLine,
+    S.pausedForMeeting ? h('div', { class: 'nextup' }, `Timer on ${S.pausedForMeeting.jobNumber} paused for ${S.pausedForMeeting.title}.`, h('button', { onclick: () => api.call('resume:paused') }, `▶ Resume ${S.pausedForMeeting.jobNumber} now`)) : null,
     next ? h('div', { class: 'nextup' }, h('span', { class: 'section-label' }, 'Start with'), ' ',
       h('button', { class: 'link', onclick: () => goJob(next.sysId) }, next.number), ' ', next.shortDescription, ' ',
       S.focusSession ? null : focusButtons(next.sysId))
@@ -176,11 +205,59 @@ PAGES.today = function () {
               : h('div', { class: 'muted' }, 'No timer running. Start one from a job.'),
           h('div', { class: 'section-label' }, `Today · ${fmtDur(loggedToday)}`),
           todayTotals.length ? h('dl', { class: 'kv' }, ...todayTotals.flatMap((t) => [h('dt', {}, t.jobNumber), h('dd', {}, fmtDur(t.ms))])) : h('div', { class: 'muted' }, 'Nothing logged yet.')),
+        meetingsCard(now),
+        inboxCard(),
+        feedCard(),
         h('div', { class: 'card' }, h('div', { class: 'section-label' }, 'Summaries'),
           h('div', { class: 'toolbar', style: 'margin:0' }, textBtn('standup', 'Standup'), textBtn('wrap', 'End-of-day wrap'), textBtn('week', 'Week timesheet'))),
         UI.todayText ? h('div', {}, h('div', { class: 'section-label', style: 'margin-bottom:8px' }, UI.todayText.title), copyBox(UI.todayText.text)) : null)),
   ];
 };
+
+const openApp = (a) => api.call('panel:toggle', a).then(() => { if (!S.store.panel.open) api.call('panel:toggle', a); });
+
+function meetingsCard(now) {
+  if (!S.cfg.readCalendar && !S.cfg.calendarIcsUrl) return null;
+  const ms = S.meetings;
+  return h('div', { class: 'card' },
+    h('div', { class: 'toolbar', style: 'margin:0' }, h('span', { class: 'section-label', style: 'flex:1' }, 'Meetings today'),
+      h('button', { class: 'icon', 'aria-label': 'Refresh meetings', title: S.calendar.updated ? `Updated ${ago(S.calendar.updated)}` : 'Refresh', onclick: () => api.call('cal:refresh') }, '⟳')),
+    ms.length ? h('ul', { class: 'plain meetings' }, ...ms.map((m) => {
+      const past = !m.allDay && new Date(m.end) <= now;
+      const nowOn = !m.allDay && new Date(m.start) <= now && !past;
+      return h('li', { class: past ? 'past' : nowOn ? 'now' : '' },
+        h('span', { class: 'mtime' }, m.allDay ? 'All day' : `${timeOf(m.start)}–${timeOf(m.end)}`),
+        h('button', { class: 'link plain', onclick: () => openApp(m.online ? 'teams' : 'outlook'), title: m.online ? 'Opens Teams' : 'Opens Outlook' }, m.title),
+        m.online ? h('span', { class: 'pill tiny' }, 'online') : null,
+        nowOn ? h('span', { class: 'pill tiny p3' }, 'now') : null);
+    })) : null,
+    h('div', { class: 'muted tiny' }, S.calendar.status || 'Reading your calendar…'));
+}
+
+function inboxCard() {
+  if (!S.cfg.readInbox) return null;
+  const unreadMail = S.inbox.filter((m) => m.unread);
+  const list = (unreadMail.length ? unreadMail : S.inbox).slice(0, 6);
+  return h('div', { class: 'card' },
+    h('div', { class: 'toolbar', style: 'margin:0' }, h('span', { class: 'section-label', style: 'flex:1' }, unreadMail.length ? `Unread email (${unreadMail.length})` : 'Recent email'),
+      h('button', { class: 'icon', 'aria-label': 'Refresh email', onclick: () => api.call('inbox:refresh') }, '⟳')),
+    list.length ? h('ul', { class: 'plain mail' }, ...list.map((m) => h('li', {},
+      h('button', { class: 'mailrow', onclick: () => openApp('outlook'), title: m.preview },
+        h('span', { class: 'from' + (m.unread ? ' unread' : '') }, m.from), h('span', { class: 'muted tiny' }, m.when),
+        h('span', { class: 'subj' }, m.subject))))) : null,
+    h('div', { class: 'muted tiny' }, S.inboxStatus || (list.length ? '' : 'Nothing to show yet.')));
+}
+
+function feedCard() {
+  if (!S.feed.length) return null;
+  return h('div', { class: 'card' },
+    h('div', { class: 'toolbar', style: 'margin:0' }, h('span', { class: 'section-label', style: 'flex:1' }, 'Messages'),
+      h('button', { class: 'link plain tiny', onclick: () => api.call('feed:clear') }, 'Clear')),
+    h('ul', { class: 'plain mail' }, ...S.feed.slice(0, 8).map((f) => h('li', {},
+      h('button', { class: 'mailrow', onclick: () => openApp(f.app) },
+        h('span', { class: 'from' }, f.title), h('span', { class: 'muted tiny' }, `${f.app === 'teams' ? 'Teams' : f.app === 'outlook' ? 'Email' : 'Claude'} · ${timeOf(f.at)}`),
+        h('span', { class: 'subj' }, f.body))))));
+}
 
 // ---------- My work ----------
 

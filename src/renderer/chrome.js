@@ -21,7 +21,7 @@ function renderChrome(force) {
     if (S.store.bookmarksBar) region($('bookmarks'), bookmarksBar, force);
   }
   renderPanel(force);
-  if (S.message) { toast(S.message, /fail|paused|refused|error|can't|couldn't/i.test(S.message) ? 'error' : 'info'); S.message = null; }
+  if (S.message) { toast(S.message, /fail|refused|error|can't|couldn't|not found|invalid/i.test(S.message) ? 'error' : 'info'); S.message = null; }
 }
 
 // ---------- sidebar ----------
@@ -57,6 +57,14 @@ function sidebar() {
     }
   }
   out.push(h('div', { class: 'grow' }));
+  const nm = S.meetings.find((m) => !m.allDay && new Date(m.end) > new Date());
+  if (nm) {
+    const live = new Date(nm.start) <= new Date();
+    const mins = Math.round((new Date(nm.start) - new Date()) / 60000);
+    out.push(h('button', { class: 'navbtn small meetingnext' + (live || mins <= 10 ? ' soon' : ''), onclick: () => openApp(nm.online ? 'teams' : 'outlook'), title: nm.title },
+      h('span', {}, live ? `Now: ${nm.title}` : `${new Date(nm.start).toLocaleTimeString('en-AU', { hour: 'numeric', minute: '2-digit' })} ${nm.title}`),
+      live ? null : h('span', { class: 'badge' }, mins >= 60 ? `${Math.floor(mins / 60)}h` : `${mins}m`)));
+  }
   if (S.focusSession) {
     out.push(h('div', { class: 'focusbox' },
       h('div', {}, h('strong', {}, 'Focus '), h('span', { 'data-until': S.focusSession.until }, fmtLeft(new Date(S.focusSession.until) - Date.now())), ' left'),

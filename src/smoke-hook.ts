@@ -224,8 +224,45 @@ export async function run(ctx: any) {
     await call('notify:test', 'jobs');
     const quiet = ctx.smoke.notifications.length === before;
     ctx.cfg.quietOutsideHours = false;
+    ctx.cfg.workStartHour = 8;
+    ctx.cfg.workEndHour = 17;
     return quiet;
   });
+  // ----- meetings, email, messages -----
+  await step('calendar', async () => {
+    await ctx.refreshCalendar();
+    return { source: ctx.state.calendar.source, titles: ctx.state.meetings.map((m: any) => `${m.title}${m.allDay ? ' (all day)' : ''}`), status: ctx.state.calendar.status };
+  });
+  await step('meetingReminder', async () => {
+    ctx.meetingTick();
+    return ctx.smoke.notifications.filter((n: any) => n.kind === 'meetings').map((n: any) => n.title.split(' at ')[0]);
+  });
+  await step('inbox', async () => {
+    await ctx.readInbox();
+    return ctx.state.inbox.map((m: any) => `${m.from}|${m.subject}|${m.when}|${m.unread}`);
+  });
+  await step('feed', async () => ctx.state.feed.map((f: any) => `${f.app}:${f.title}`));
+  await step('meetingPausesTimer', async () => {
+    await call('timer:start', 't1');
+    const now = Date.now();
+    ctx.state.meetings = [{ id: 'm-now', title: 'Quick sync', start: new Date(now - 60e3).toISOString(), end: new Date(now + 60e3).toISOString(), allDay: false, online: true }];
+    ctx.meetingTick();
+    const paused = !!ctx.state.pausedForMeeting && ctx.store.data.time.every((e: any) => e.end);
+    ctx.meetingTick(new Date(now + 120e3)); // after it ends
+    const offered = ctx.smoke.notifications.some((n: any) => n.kind === 'meetings' && /Quick sync is over/.test(n.title));
+    return { paused, offered, cleared: ctx.state.pausedForMeeting === null };
+  });
+  await step('ics', async () => {
+    ctx.cfg.calendarIcsUrl = `${base}/cal.ics`;
+    await ctx.refreshCalendar();
+    const out = { source: ctx.state.calendar.source, titles: ctx.state.meetings.map((m: any) => m.title) };
+    ctx.cfg.calendarIcsUrl = '';
+    await ctx.refreshCalendar();
+    return out;
+  });
+  await call('show', 'today');
+  await sleep(500);
+  await shot('07b-today-meetings-email');
   await call('panel:close');
 
   // ----- Today, to-dos, timer, notes, closed jobs -----
