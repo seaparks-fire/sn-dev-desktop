@@ -1,11 +1,15 @@
 #!/usr/bin/env node
-// Stand-in for the Bitwarden CLI. Master password is "master".
-const ITEMS = {
-  'SN DEV': { login: { username: 'stephen', password: 'devpass', totp: null } },
-  'SN PROD': { login: { username: 'stephen', password: 'prodpass', totp: 'otpauth://x' } },
-  'SN BAD': { login: { username: 'stephen', password: 'wrongpass', totp: null } },
-};
-const [cmd, a, b] = process.argv.slice(2);
+// Stand-in for the Bitwarden CLI. Master password is "master". Websites are path-style here ("/dev"), since every fake instance shares a host.
+const ITEMS = [
+  { id: 'id-dev', name: 'SN DEV', login: { username: 'stephen', password: 'devpass', totp: null, uris: [{ uri: '/dev' }] } },
+  { id: 'id-prod', name: 'SN PROD', login: { username: 'stephen', password: 'prodpass', totp: 'otpauth://x', uris: [{ uri: '/prod' }] } },
+  { id: 'id-bad', name: 'SN BAD', login: { username: 'stephen', password: 'wrongpass', totp: null } },
+  { id: 'id-twin1', name: 'SN TWIN one', login: { username: 'a', password: '1' } },
+  { id: 'id-twin2', name: 'SN TWIN two', login: { username: 'b', password: '2' } },
+];
+const args = process.argv.slice(2);
+const [cmd, a, b] = args;
+const flag = (f) => { const i = args.indexOf(f); return i >= 0 ? args[i + 1] : undefined; };
 const out = (s) => { process.stdout.write(s); process.exit(0); };
 const fail = (s) => { process.stderr.write(s + '\n'); process.exit(1); };
 
@@ -13,6 +17,20 @@ if (cmd === '--version') out('2026.11.0');
 if (cmd === 'status') out(JSON.stringify({ status: 'locked' }));
 if (cmd === 'unlock') process.env.SNDD_BW_PASSWORD === 'master' ? out('SESSIONKEY') : fail('Invalid master password.');
 if (cmd === 'sync' || cmd === 'lock') out('');
-if (cmd === 'get' && a === 'item') ITEMS[b] ? out(JSON.stringify(ITEMS[b])) : fail('Not found.');
-if (cmd === 'get' && a === 'totp') out('123456');
-fail('unknown command ' + process.argv.slice(2).join(' '));
+if (cmd === 'get' && a === 'item') {
+  // Like the real CLI: an id, else a search on the name.
+  const hits = ITEMS.filter((i) => i.id === b || i.name.toLowerCase().includes(String(b).toLowerCase()));
+  const exact = hits.filter((i) => i.id === b || i.name.toLowerCase() === String(b).toLowerCase());
+  if (exact.length === 1 && hits.length === 1) out(JSON.stringify(exact[0]));
+  if (hits.length > 1) fail('More than one result was found. Try getting a specific object by `id` instead.');
+  fail('Not found.');
+}
+if (cmd === 'list' && a === 'items') {
+  const url = flag('--url');
+  const search = flag('--search');
+  if (url) out(JSON.stringify(ITEMS.filter((i) => (i.login.uris || []).some((u) => url.includes(u.uri)))));
+  if (search) out(JSON.stringify(ITEMS.filter((i) => i.name.toLowerCase().includes(search.toLowerCase()))));
+  out(JSON.stringify(ITEMS));
+}
+if (cmd === 'get' && a === 'totp') ITEMS.some((i) => i.id === b && i.login.totp) ? out('123456') : fail('Not found.');
+fail('unknown command ' + args.join(' '));

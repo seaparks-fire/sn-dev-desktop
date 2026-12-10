@@ -99,7 +99,6 @@ function briefing(now) {
 function setupCard() {
   const todo = [];
   if (S.cfg.envs.some((e) => /YOUR-/i.test(e.url))) todo.push(['Set your TEST and PROD addresses', 'envs']);
-  if (S.cfg.envs.some((e) => !e.bitwardenItem)) todo.push(['Add a Bitwarden item to every environment', 'envs']);
   if (!S.cfg.snUtilsPath) todo.push(['Point the app at your SN Utils folder', 'browser']);
   if (/\/projects\/?$/.test(S.cfg.claudeProjectUrl)) todo.push(['Paste your Claude Project\'s address', 'claude']);
   if (!todo.length) return null;

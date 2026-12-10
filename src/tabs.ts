@@ -614,7 +614,7 @@ export class EnvTabs {
   async autofill(tab: Tab) {
     const env = this.env(tab.env);
     const wc = tab.view?.webContents;
-    if (!wc || !this.d.bw.unlocked || !env.bitwardenItem || this.autofillPaused.has(env.id)) return;
+    if (!wc || !this.d.bw.unlocked || this.autofillPaused.has(env.id)) return;
     if (!this.d.cfg.autoLogin || env.autoLogin === false) return;
     let host = '';
     try { host = new URL(wc.getURL()).host; } catch { return; }
@@ -628,7 +628,7 @@ export class EnvTabs {
       return;
     }
     try {
-      const c = await this.d.bw.item(env.bitwardenItem);
+      const c = await this.d.bw.item(env.bitwardenItem, env.url);
       const filled = await wc.executeJavaScript(loginScript(c.username, c.password));
       if (filled) this.loginAttempt.set(tab.id, Date.now());
     } catch (e) {

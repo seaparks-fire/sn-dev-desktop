@@ -189,3 +189,23 @@ test('login: always the instance login.do; single sign-on hand-offs recognised',
     'https://sts.example.gov.au/adfs/ls/?wa=wsignin1.0', 'https://act.okta.com/app/sso/saml', 'https://idp.example/x?SAMLRequest=1']) assert.ok(looksLikeSso(u), u);
   for (const u of ['https://www.google.com/', 'https://docs.servicenow.com/bundle', 'https://github.com/login']) assert.ok(!looksLikeSso(u), u);
 });
+
+const { pickLogin } = require('../dist/bitwarden');
+const { plainChromeUA } = require('../dist/ua');
+
+test('bitwarden: picks the login for this exact host over base-domain matches; clear errors otherwise', () => {
+  const it = (id, name, user, pass, uris) => ({ id, name, login: { username: user, password: pass, uris: uris.map((uri) => ({ uri })) } });
+  const dev = it('1', 'Gov DEV', 'me', 'a', ['https://actssdev.service-now.com']);
+  const prod = it('2', 'Gov PROD', 'me', 'b', ['actss.service-now.com']);
+  assert.equal(pickLogin([dev, prod], 'https://actssdev.service-now.com').item.id, '1'); // both match service-now.com; exact host wins
+  assert.equal(pickLogin([prod], 'https://actsstst.service-now.com').item.id, '2'); // only a base-domain match: use it
+  const same = it('3', 'Gov AD', 'me', 'a', ['https://service-now.com']);
+  assert.equal(pickLogin([it('4', 'AD copy', 'me', 'a', []), same], 'https://actssuat.service-now.com').item.id, '4'); // identical logins: either is fine
+  assert.match(pickLogin([it('5', 'X', 'a', '1', []), it('6', 'Y', 'b', '2', [])], 'https://u.service-now.com').error, /2 Bitwarden logins match u\.service-now\.com \("X", "Y"\)/);
+  assert.match(pickLogin([], 'https://u.service-now.com', 'ServiceNow UAT').error, /no login called "ServiceNow UAT", and none saved for u\.service-now\.com/);
+});
+
+test('user agent: Electron and app tokens removed for web apps', () => {
+  const ua = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) sn-dev-desktop/0.2.2 Chrome/140.0.7339.41 Electron/45.7.0 Safari/537.36';
+  assert.equal(plainChromeUA(ua, 'sn-dev-desktop'), 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/140.0.7339.41 Safari/537.36');
+});

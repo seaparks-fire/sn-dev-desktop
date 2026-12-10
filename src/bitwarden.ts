@@ -8,6 +8,29 @@ import type { Creds } from './servicenow';
 
 export interface BwItem extends Creds {
   totp: string | null;
+  id: string;
+  name: string;
+}
+
+export interface RawItem { id: string; name: string; login?: { username?: string; password?: string; totp?: string | null; uris?: { uri: string }[] } }
+
+const hostOf = (uri: string) => { try { return new URL(/^[a-z]+:\/\//i.test(uri) ? uri : `https://${uri}`).host.toLowerCase(); } catch { return ''; } };
+
+/**
+ * Of the logins Bitwarden matched to an instance's address, the one to use. Bitwarden matches on the base domain by
+ * default, so every *.service-now.com login matches every instance: logins saved for this exact host come first.
+ */
+export function pickLogin(items: RawItem[], url: string, name?: string): { item?: RawItem; error?: string } {
+  const host = hostOf(url);
+  const logins = items.filter((i) => i.login?.username && i.login?.password);
+  const exact = logins.filter((i) => i.login!.uris?.some((u) => hostOf(u.uri) === host));
+  const pool = exact.length ? exact : logins;
+  const called = name ? ` called "${name}"` : '';
+  if (!pool.length) return { error: `Bitwarden has no login${called}, and none saved for ${host}. Put the Bitwarden item's exact name in Options › Environments, or add ${host} as a website on that item.` };
+  if (pool.length === 1) return { item: pool[0] };
+  const same = pool.every((i) => i.login!.username === pool[0].login!.username && i.login!.password === pool[0].login!.password);
+  if (same) return { item: pool[0] };
+  return { error: `${pool.length} Bitwarden logins match ${host} (${pool.slice(0, 4).map((i) => `"${i.name}"`).join(', ')}). Put the name of the one to use in Options › Environments.` };
 }
 
 const INSTALL_HINT = 'install it with "winget install --id Bitwarden.CLI -e" in a terminal, or set its full path in Options › Bitwarden';
@@ -100,30 +123,55 @@ export class Bitwarden {
     await this.run(['lock']).catch(() => undefined);
   }
 
-  async item(name: string): Promise<BwItem> {
+  /**
+   * The login for an instance: the item named in Options if there is one, otherwise (or if that name isn't in the vault)
+   * the login saved for the instance's web address, the way the Bitwarden browser extension finds it.
+   */
+  async item(name: string | undefined, url: string): Promise<BwItem> {
     if (!this.session) throw new Error('Bitwarden is locked');
-    const hit = this.cache.get(name);
+    const key = `${name ?? ''}|${url}`;
+    const hit = this.cache.get(key);
     if (hit) return hit;
-    const raw = JSON.parse(await this.run(['get', 'item', name, '--session', this.session]));
-    if (!raw.login?.username || !raw.login?.password) throw new Error(`Bitwarden item "${name}" has no username/password`);
-    const item: BwItem = { username: raw.login.username, password: raw.login.password, totp: raw.login.totp || null };
-    this.cache.set(name, item);
+    let raw: RawItem | null = null;
+    if (name) {
+      try {
+        raw = JSON.parse(await this.run(['get', 'item', name, '--session', this.session]));
+      } catch (e) {
+        const msg = (e as Error).message;
+        if (/more than one/i.test(msg)) {
+          const list: RawItem[] = JSON.parse(await this.run(['list', 'items', '--search', name, '--session', this.session]));
+          const exact = list.filter((i) => i.name.toLowerCase() === name.toLowerCase());
+          if (exact.length !== 1) throw new Error(`${list.length} Bitwarden items match "${name}" (${list.slice(0, 4).map((i) => `"${i.name}"`).join(', ')}). Use one item's exact name in Options › Environments.`);
+          raw = exact[0];
+        } else if (!/not found/i.test(msg)) throw e;
+      }
+    }
+    if (!raw) {
+      const list: RawItem[] = JSON.parse(await this.run(['list', 'items', '--url', url, '--session', this.session]));
+      const picked = pickLogin(list, url, name);
+      if (!picked.item) throw new Error(picked.error);
+      raw = picked.item;
+    }
+    if (!raw.login?.username || !raw.login?.password) throw new Error(`Bitwarden item "${raw.name}" has no username or password`);
+    const item: BwItem = { id: raw.id, name: raw.name, username: raw.login.username, password: raw.login.password, totp: raw.login.totp || null };
+    this.cache.set(key, item);
     return item;
   }
 
   /** Drop a cached item and re-sync the vault, so a password changed in Bitwarden is picked up. */
-  async refresh(name: string): Promise<BwItem> {
-    this.cache.delete(name);
+  async refresh(name: string | undefined, url: string): Promise<BwItem> {
+    this.cache.delete(`${name ?? ''}|${url}`);
     if (this.session) await this.run(['sync', '--session', this.session]).catch(() => undefined);
-    return this.item(name);
+    return this.item(name, url);
   }
 
   async version(): Promise<string> {
     return this.run(['--version']);
   }
 
-  async totp(name: string): Promise<string> {
-    if (!this.session) throw new Error('Bitwarden is locked');
-    return this.run(['get', 'totp', name, '--session', this.session]);
+  async totp(name: string | undefined, url: string): Promise<string> {
+    const it = await this.item(name, url);
+    if (!it.totp) throw new Error(`Bitwarden item "${it.name}" has no authenticator key`);
+    return this.run(['get', 'totp', it.id, '--session', this.session!]);
   }
 }

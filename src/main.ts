@@ -10,6 +10,7 @@ import { Bitwarden } from './bitwarden';
 import { SnClient, AuthError } from './servicenow';
 import { fetchJobs, fetchQueue, diffJobs, Job } from './work';
 import { Store, newId, WebAppName } from './store';
+import { plainChromeUA } from './ua';
 import { dueStatus, dayKey, weekText, wrapText, standupText } from './today';
 import { searchCode, Hit } from './codesearch';
 import { buildPrompt, PromptMode } from './claudeprompt';
@@ -157,18 +158,17 @@ function saveSoon() {
 async function withSn<T>(envId: string, fn: (sn: SnClient, me: string, env: Env) => Promise<T>, opts: { force?: boolean } = {}): Promise<T> {
   const env = envById(envId);
   if (!env) throw new Error(`Unknown environment ${envId}`);
-  if (!env.bitwardenItem) throw new Error(`No Bitwarden item set for ${env.id}. Add one in Options › Environments.`);
   if (authBlocked.has(env.id) && !opts.force) {
     throw new Error(`${env.id}: paused after a failed login so your account isn't locked. Fix the Bitwarden item, then use Options › Self-test (or unlock again).`);
   }
-  const c = await bw.item(env.bitwardenItem);
+  const c = await bw.item(env.bitwardenItem, env.url);
   try {
     const out = await fn(new SnClient(env.url, c), c.username, env);
     if (authBlocked.delete(env.id)) push();
     return out;
   } catch (e) {
     if (!(e instanceof AuthError)) throw e;
-    const fresh = await bw.refresh(env.bitwardenItem).catch(() => c);
+    const fresh = await bw.refresh(env.bitwardenItem, env.url).catch(() => c);
     if (fresh.password !== c.password || fresh.username !== c.username) {
       try {
         const out = await fn(new SnClient(env.url, fresh), fresh.username, env);
@@ -192,6 +192,8 @@ function prepareAppSession(partition: string) {
   if (preparedAppSessions.has(partition)) return;
   preparedAppSessions.add(partition);
   const ses = session.fromPartition(partition);
+  // Teams treats a browser that says "Electron" as its own desktop app and shows a blank page, so present as plain Chrome.
+  ses.setUserAgent(plainChromeUA(app.userAgentFallback, app.getName()));
   // Notifications go through our shim; calls need mic/camera; copying needs clipboard writes.
   const allowed = new Set(['notifications', 'media', 'clipboard-sanitized-write', 'fullscreen']);
   ses.setPermissionRequestHandler((_wc, perm, cb) => cb(allowed.has(perm)));
@@ -882,11 +884,10 @@ async function runSelfTest() {
   push();
   for (const env of cfg.envs) {
     const checks: Check[] = [];
-    if (!env.bitwardenItem) checks.push({ name: 'Bitwarden item', ok: false, detail: 'Not set for this environment' });
-    else if (bw.unlocked) {
+    if (bw.unlocked) {
       try {
-        await bw.refresh(env.bitwardenItem);
-        checks.push({ name: 'Bitwarden item', ok: true, detail: `"${env.bitwardenItem}" found` });
+        const found = await bw.refresh(env.bitwardenItem, env.url);
+        checks.push({ name: 'Bitwarden item', ok: true, detail: found.name === env.bitwardenItem ? `"${found.name}" found` : `Using "${found.name}" (saved for this address)` });
         authBlocked.delete(env.id);
         tabs.retryLogin(env.id);
         checks.push(...await withSn(env.id, (sn, me) => selfTest(sn, me, { isWorkEnv: env.id === cfg.workEnv, prod: !!env.prod }), { force: true }));
@@ -1202,8 +1203,8 @@ function registerIpc() {
   });
   handle('bw:totp', async () => {
     const env = envById(state.env);
-    if (!env?.bitwardenItem) throw new Error('No Bitwarden item for this environment');
-    clipboard.writeText(await bw.totp(env.bitwardenItem));
+    if (!env) throw new Error('No environment selected');
+    clipboard.writeText(await bw.totp(env.bitwardenItem, env.url));
     push(`${env.id} MFA code copied`);
   });
 

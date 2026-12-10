@@ -1,13 +1,13 @@
 {
   "name": "sn-dev-desktop",
-  "version": "0.2.2",
+  "version": "0.2.3",
   "description": "Personal ServiceNow dev desktop",
   "main": "dist/main.js",
   "scripts": {
     "build": "tsc && node -e \"require('fs').cpSync('src/renderer','dist/renderer',{recursive:true})\"",
     "start": "npm run build && electron .",
     "smoke": "npm run build && node test/smoke.js",
-    "test": "npm run build && node --test test/unit.test.js && node test/smoke.js",
+    "test": "npm run build && node -e \"for (const f of require('fs').readdirSync('src/renderer').filter((f) => f.endsWith('.js'))) require('child_process').execFileSync(process.execPath, ['--check', 'src/renderer/' + f], { stdio: 'inherit' })\" && node --test test/unit.test.js && node test/smoke.js",
     "dist": "npm run build && electron-builder --win nsis --publish never"
   },
   "devDependencies": {

@@ -134,7 +134,7 @@ function envEditor() {
       h('input', { type: 'color', value: e.color, 'aria-label': `${e.id} colour`, onchange: (ev) => set(i, 'color', ev.target.value) }),
       h('input', { value: e.id, 'aria-label': 'Name', placeholder: 'Name', style: 'width:110px', onchange: (ev) => set(i, 'id', ev.target.value) }),
       h('input', { value: e.url, 'aria-label': `${e.id} address`, placeholder: 'https://instance.service-now.com', style: 'flex:2 1 240px', onchange: (ev) => set(i, 'url', ev.target.value) }),
-      h('input', { value: e.bitwardenItem || '', 'aria-label': `${e.id} Bitwarden item`, placeholder: 'Bitwarden item', style: 'flex:1 1 150px', onchange: (ev) => set(i, 'bitwardenItem', ev.target.value) }),
+      h('input', { value: e.bitwardenItem || '', 'aria-label': `${e.id} Bitwarden item`, placeholder: 'Bitwarden item (optional)', title: 'Name of the Bitwarden item. Leave empty to use the login saved for this address.', style: 'flex:1 1 150px', onchange: (ev) => set(i, 'bitwardenItem', ev.target.value) }),
       h('input', { value: e.allowHosts, 'aria-label': `${e.id} extra hosts`, placeholder: 'Extra hosts', style: 'flex:1 1 140px', onchange: (ev) => set(i, 'allowHosts', ev.target.value) }),
       h('label', { class: 'check' }, h('input', { type: 'checkbox', checked: !!e.prod, onchange: (ev) => set(i, 'prod', ev.target.checked) }), 'PROD'),
       h('label', { class: 'check' }, h('input', { type: 'checkbox', checked: e.autoLogin !== false, onchange: (ev) => set(i, 'autoLogin', ev.target.checked) }), 'Auto-login'),

@@ -616,6 +616,16 @@ export async function run(ctx: any) {
     ctx.tabs.autofillPaused.delete('DEV');
     return { arrived, seen, toIdp, paused, loginDoTries };
   });
+  // Vault item names rarely match: fall back to the login saved for the instance's address, and say what was tried.
+  await step('bwLookup', async () => {
+    const byUrl = await ctx.bw.item('ServiceNow DEV', `${base}/dev`).then((c: any) => `${c.name}:${c.password}`, (e: Error) => e.message);
+    const noName = await ctx.bw.item(undefined, `${base}/prod`).then((c: any) => c.name, (e: Error) => e.message);
+    const none = await ctx.bw.item('ServiceNow UAT', `${base}/uat`).then(() => 'found?!', (e: Error) => e.message);
+    const twins = await ctx.bw.item('SN TWIN', `${base}/uat`).then(() => 'found?!', (e: Error) => e.message);
+    const totp = await ctx.bw.totp(undefined, `${base}/prod`).catch((e: Error) => e.message);
+    return { byUrl, noName, none, twins, totp };
+  });
+  await step('teamsUserAgent', () => ctx.appViews.get('teams').webContents.executeJavaScript('navigator.userAgent'));
   await step('palette', async () => {
     await call('show', 'today');
     return ui(`paletteItems('INC0231455').map((i) => i.label).slice(0, 4)`);
