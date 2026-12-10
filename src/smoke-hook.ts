@@ -63,6 +63,20 @@ export async function run(ctx: any) {
     if (!ctx.bw.unlocked) { await ui(`document.getElementById('unlock').close(); true`); await call('bw:unlock', 'master'); } // so the rest of the run can carry on
     return { unlockedByEnter, dialogClosed };
   });
+  // While the password box is up, pages loading out of sight (Outlook, Teams, ServiceNow) mustn't take the keyboard.
+  await step('focusGuard', async () => {
+    await ui(`openUnlock(); true`);
+    await sleep(200);
+    await ui(`document.getElementById('pw').focus(); true`);
+    ctx.win.webContents.focus();
+    const hidden = (await ctx.tabs.ensure('DEV')).view?.webContents; // a ServiceNow tab loading behind the dialog
+    hidden?.focus(); // a background page grabbing focus, as Teams or a login form does
+    await sleep(300);
+    const kept = ctx.win.webContents.isFocused() && !hidden?.isFocused();
+    const field = await ui(`document.activeElement && document.activeElement.id`);
+    await ui(`document.getElementById('unlock').close(); true`);
+    return { had: !!hidden, kept, field };
+  });
   await until(() => ctx.state.lastSync && !ctx.state.syncing);
   await step('sync', async () => ({ error: ctx.state.syncError, jobs: ctx.state.jobs.map((j: any) => ({ number: j.number, vars: j.vars.length, notes: j.notes.length, atts: j.attachments })) }));
   await ctx.show('today');
@@ -626,6 +640,38 @@ export async function run(ctx: any) {
     return { byUrl, noName, none, twins, totp };
   });
   await step('teamsUserAgent', () => ctx.appViews.get('teams').webContents.executeJavaScript('navigator.userAgent'));
+  // Passkeys from Bitwarden: auto-login presses the passkey button; your click works too; a page script alone gets nothing.
+  await step('passkeyAuto', async () => {
+    if (!ctx.bw.unlocked) await ctx.bw.unlock('master');
+    const t = await ctx.tabs.newTab('DEV', `${base}/dev/passkey-login`);
+    const ok = !!(await until(() => t.view.webContents.getURL().endsWith('/dev/home?passkey=ok'), 10000));
+    const err = ok ? '' : await t.view.webContents.executeJavaScript(`document.getElementById('err')?.textContent || location.href`).catch(() => '?');
+    ctx.tabs.close(t.id);
+    return { ok, err };
+  });
+  await step('passkeyManual', async () => {
+    ctx.cfg.autoLogin = false;
+    await call('show', 'browser', 'DEV');
+    const t = await ctx.tabs.newTab('DEV', `${base}/dev/passkey-login`);
+    ctx.tabs.select(t.id);
+    ctx.layout();
+    const wc = t.view.webContents;
+    await until(() => wc.getURL().endsWith('/passkey-login') && !wc.isLoading(), 5000);
+    await sleep(300);
+    await wc.executeJavaScript(`document.getElementById('go').click()`); // a script, no click from you
+    await sleep(1500);
+    const scriptOnly = wc.getURL().replace(base, '');
+    const p = await wc.executeJavaScript(`(() => { const b = document.getElementById('go').getBoundingClientRect(); return { x: Math.round(b.x + b.width / 2), y: Math.round(b.y + b.height / 2) }; })()`);
+    wc.sendInputEvent({ type: 'mouseDown', x: p.x, y: p.y, button: 'left', clickCount: 1 });
+    await sleep(60);
+    wc.sendInputEvent({ type: 'mouseUp', x: p.x, y: p.y, button: 'left', clickCount: 1 });
+    const ok = !!(await until(() => wc.getURL().endsWith('/dev/home?passkey=ok'), 10000));
+    const err = ok ? '' : await wc.executeJavaScript(`document.getElementById('err')?.textContent || location.href`).catch(() => '?');
+    ctx.cfg.autoLogin = true;
+    ctx.tabs.close(t.id);
+    await call('show', 'today');
+    return { scriptOnly, ok, err };
+  });
   await step('palette', async () => {
     await call('show', 'today');
     return ui(`paletteItems('INC0231455').map((i) => i.label).slice(0, 4)`);

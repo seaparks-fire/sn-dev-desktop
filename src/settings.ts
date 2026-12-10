@@ -84,6 +84,7 @@ export const DEFAULTS = {
   prodGuard: true,
   prodBanner: true,
   autoLogin: true,
+  passkeys: true,
   historyDays: 90,
   snUtilsPath: null as string | null,
   // Bitwarden
@@ -212,6 +213,7 @@ export const SCHEMA: { id: string; title: string; items: SettingDef[] }[] = [
     { key: 'defaultZoom', label: 'Default page zoom', type: 'number', min: 50, max: 200, step: 10, unit: '%' },
     { key: 'idleUnloadMinutes', label: 'Unload unused tabs after', type: 'number', min: 0, max: 480, step: 5, unit: 'min', help: '0 = never. Unloaded tabs reopen instantly, still logged in.' },
     { key: 'autoLogin', label: 'Log in automatically with Bitwarden', type: 'bool' },
+    { key: 'passkeys', label: 'Sign in with Bitwarden passkeys', type: 'bool', help: 'Answers a ServiceNow page\'s passkey request from your vault instead of the Windows security key prompt. Only for the page\'s own address, and only after you (or auto-login) press the button.' },
     { key: 'prodBanner', label: 'Show the red PRODUCTION banner', type: 'bool' },
     { key: 'prodGuard', label: 'Ask before saving on PROD', type: 'bool', help: 'Classic forms and lists.' },
     { key: 'spellcheck', label: 'Spell check', type: 'bool' },

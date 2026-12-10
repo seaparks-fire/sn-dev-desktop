@@ -1,6 +1,7 @@
 // A small fake ServiceNow (and fake Outlook/Teams/Claude pages) for the end-to-end test.
 // Pages: /<env>/login.do, /prod (a form with gsftSubmit), /claude, /outlook, /teams. API: /api/now/table/*, /api/sn_codesearch, /api/sn_cicd.
 const http = require('http');
+const crypto = require('crypto');
 const { URL } = require('url');
 
 const USERS = { 'stephen:devpass': 'stephen', 'stephen:prodpass': 'stephen' };
@@ -203,6 +204,49 @@ function start(cb) {
     if (rest === '/sys_update_xml_list.do') {
       log.xmlExports = (log.xmlExports || 0) + 1;
       return send(200, 'application/xml', '<?xml version="1.0"?><xml><sys_update_xml><name>sys_script_include_si1</name></sys_update_xml></xml>', { 'content-disposition': 'attachment; filename="sys_update_xml.xml"' });
+    }
+    // Passkey sign-in, checked for real: challenge, origin, rp id hash, user present + verified, and the ES256 signature.
+    if (rest === '/passkey-login') {
+      return send(200, 'text/html', page(`${env} passkey login`, `<button id="go" type="button">Sign in with a passkey</button><p id="err"></p>`, `
+        const b64 = (u) => btoa(String.fromCharCode(...new Uint8Array(u))).replace(/\\+/g, '-').replace(/\\//g, '_').replace(/=+$/, '');
+        const bytes = (s) => Uint8Array.from(atob(s.replace(/-/g, '+').replace(/_/g, '/')), (c) => c.charCodeAt(0));
+        document.getElementById('go').onclick = async () => {
+          try {
+            const ch = await (await fetch('/${env}/passkey-challenge')).json();
+            const cred = await navigator.credentials.get({ publicKey: { challenge: bytes(ch.challenge), rpId: location.hostname, allowCredentials: [{ type: 'public-key', id: bytes(ch.credId) }], userVerification: 'required' } });
+            const r = cred.response;
+            const res = await fetch('/${env}/passkey-verify', { method: 'POST', body: JSON.stringify({ id: cred.id, clientDataJSON: b64(r.clientDataJSON), authenticatorData: b64(r.authenticatorData), signature: b64(r.signature), userHandle: r.userHandle ? b64(r.userHandle) : null, isCred: cred instanceof PublicKeyCredential }) });
+            const v = await res.json();
+            if (v.ok) location.href = '/${env}/home?passkey=ok'; else document.getElementById('err').textContent = v.error;
+          } catch (e) { document.getElementById('err').textContent = String(e); }
+        };`));
+    }
+    if (rest === '/passkey-challenge') {
+      log.passkeyChallenge = crypto.randomBytes(32).toString('base64url');
+      return send(200, 'application/json', JSON.stringify({ challenge: log.passkeyChallenge, credId: Buffer.from('3f2a9c1e-7b4d-4e8a-9c1f-2d6b8e0a5c71'.replace(/-/g, ''), 'hex').toString('base64url') }));
+    }
+    if (rest === '/passkey-verify' && req.method === 'POST') {
+      let body = '';
+      req.on('data', (d) => (body += d));
+      req.on('end', () => {
+        const a = JSON.parse(body);
+        const cd = JSON.parse(Buffer.from(a.clientDataJSON, 'base64url').toString());
+        const ad = Buffer.from(a.authenticatorData, 'base64url');
+        const errors = [];
+        if (cd.type !== 'webauthn.get') errors.push('type');
+        if (cd.challenge !== log.passkeyChallenge) errors.push('challenge');
+        if (cd.origin !== `http://127.0.0.1:${server.address().port}`) errors.push('origin ' + cd.origin);
+        if (!ad.subarray(0, 32).equals(crypto.createHash('sha256').update('127.0.0.1').digest())) errors.push('rpIdHash');
+        if ((ad[32] & 0x05) !== 0x05) errors.push('flags');
+        const pub = crypto.createPublicKey({ key: Buffer.from('MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEhtqUhh/xnumtrnHqX8o2o7rKk8T/lDDLvg55Kr7uHTXFJ5kgM8TrEVBYn3EUUlIRRUq5O9139nHsONqh8TErYw==', 'base64'), format: 'der', type: 'spki' });
+        const signed = Buffer.concat([ad, crypto.createHash('sha256').update(Buffer.from(a.clientDataJSON, 'base64url')).digest()]);
+        if (!crypto.verify('sha256', signed, pub, Buffer.from(a.signature, 'base64url'))) errors.push('signature');
+        if (a.userHandle !== 'c3RlcGhlbi1oYW5kbGU') errors.push('userHandle');
+        if (!a.isCred) errors.push('not a PublicKeyCredential');
+        log.passkeyLogins = (log.passkeyLogins || 0) + (errors.length ? 0 : 1);
+        send(200, 'application/json', JSON.stringify(errors.length ? { ok: false, error: errors.join(', ') } : { ok: true }));
+      });
+      return;
     }
     if (rest === '/login.do') {
       return send(200, 'text/html', page(`${env} login`, `<form method="post" action="/${env}/login-submit"><input id="user_name" name="user_name"><input id="user_password" name="user_password" type="password"><button id="sysverb_login" type="submit">Log in</button></form>`));

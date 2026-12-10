@@ -1,7 +1,11 @@
 #!/usr/bin/env node
 // Stand-in for the Bitwarden CLI. Master password is "master". Websites are path-style here ("/dev"), since every fake instance shares a host.
 const ITEMS = [
-  { id: 'id-dev', name: 'SN DEV', login: { username: 'stephen', password: 'devpass', totp: null, uris: [{ uri: '/dev' }] } },
+  // A test-only passkey (key pair generated for the fakes): fake-sn.js holds the matching public key.
+  { id: 'id-dev', name: 'SN DEV', login: { username: 'stephen', password: 'devpass', totp: null, uris: [{ uri: '/dev' }],
+    fido2Credentials: [{ credentialId: '3f2a9c1e-7b4d-4e8a-9c1f-2d6b8e0a5c71', keyType: 'public-key', keyAlgorithm: 'ECDSA', keyCurve: 'P-256',
+      keyValue: 'MIGHAgEAMBMGByqGSM49AgEGCCqGSM49AwEHBG0wawIBAQQgsNo9rCzwi0M1TW8Y6FJ0V3CDshs8DQJcqZ9MV83ToH+hRANCAASG2pSGH/Ge6a2ucepfyjajusqTxP+UMMu+Dnkqvu4dNcUnmSAzxOsRUFifcRRSUhFFSrk73Xf2cew42qHxMStj',
+      rpId: '127.0.0.1', userHandle: 'c3RlcGhlbi1oYW5kbGU', userName: 'stephen', counter: '0', discoverable: 'true' }] } },
   { id: 'id-prod', name: 'SN PROD', login: { username: 'stephen', password: 'prodpass', totp: 'otpauth://x', uris: [{ uri: '/prod' }] } },
   { id: 'id-bad', name: 'SN BAD', login: { username: 'stephen', password: 'wrongpass', totp: null } },
   { id: 'id-twin1', name: 'SN TWIN one', login: { username: 'a', password: '1' } },

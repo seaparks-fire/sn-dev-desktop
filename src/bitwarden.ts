@@ -5,14 +5,18 @@ import path from 'path';
 import { execFile } from 'child_process';
 import { app, safeStorage } from 'electron';
 import type { Creds } from './servicenow';
+import type { Passkey } from './passkey';
 
 export interface BwItem extends Creds {
   totp: string | null;
   id: string;
   name: string;
+  passkeys: Passkey[];
 }
 
-export interface RawItem { id: string; name: string; login?: { username?: string; password?: string; totp?: string | null; uris?: { uri: string }[] } }
+export interface RawItem { id: string; name: string; login?: { username?: string; password?: string; totp?: string | null; uris?: { uri: string }[]; fido2Credentials?: Passkey[] } }
+
+const usable = (i: RawItem) => !!i.login?.username && (!!i.login.password || !!i.login.fido2Credentials?.length);
 
 const hostOf = (uri: string) => { try { return new URL(/^[a-z]+:\/\//i.test(uri) ? uri : `https://${uri}`).host.toLowerCase(); } catch { return ''; } };
 
@@ -22,7 +26,7 @@ const hostOf = (uri: string) => { try { return new URL(/^[a-z]+:\/\//i.test(uri)
  */
 export function pickLogin(items: RawItem[], url: string, name?: string): { item?: RawItem; error?: string } {
   const host = hostOf(url);
-  const logins = items.filter((i) => i.login?.username && i.login?.password);
+  const logins = items.filter(usable);
   const exact = logins.filter((i) => i.login!.uris?.some((u) => hostOf(u.uri) === host));
   const pool = exact.length ? exact : logins;
   const called = name ? ` called "${name}"` : '';
@@ -152,8 +156,8 @@ export class Bitwarden {
       if (!picked.item) throw new Error(picked.error);
       raw = picked.item;
     }
-    if (!raw.login?.username || !raw.login?.password) throw new Error(`Bitwarden item "${raw.name}" has no username or password`);
-    const item: BwItem = { id: raw.id, name: raw.name, username: raw.login.username, password: raw.login.password, totp: raw.login.totp || null };
+    if (!usable(raw)) throw new Error(`Bitwarden item "${raw.name}" has no username with a password or passkey`);
+    const item: BwItem = { id: raw.id, name: raw.name, username: raw.login!.username!, password: raw.login!.password || '', totp: raw.login!.totp || null, passkeys: raw.login!.fido2Credentials ?? [] };
     this.cache.set(key, item);
     return item;
   }
@@ -167,6 +171,16 @@ export class Bitwarden {
 
   async version(): Promise<string> {
     return this.run(['--version']);
+  }
+
+  /** Passkeys for a site: the instance's own login first, then any other login saved for its address. */
+  async passkeys(name: string | undefined, url: string): Promise<Passkey[]> {
+    if (!this.session) throw new Error('Bitwarden is locked');
+    const own = await this.item(name, url).then((i) => i.passkeys, () => [] as Passkey[]);
+    const list: RawItem[] = JSON.parse(await this.run(['list', 'items', '--url', url, '--session', this.session]).catch(() => '[]'));
+    const more = list.flatMap((i) => i.login?.fido2Credentials ?? []);
+    const seen = new Set<string>();
+    return [...own, ...more].filter((p) => !seen.has(p.credentialId) && !!seen.add(p.credentialId));
   }
 
   async totp(name: string | undefined, url: string): Promise<string> {

@@ -209,3 +209,33 @@ test('user agent: Electron and app tokens removed for web apps', () => {
   const ua = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) sn-dev-desktop/0.2.2 Chrome/140.0.7339.41 Electron/45.7.0 Safari/537.36';
   assert.equal(plainChromeUA(ua, 'sn-dev-desktop'), 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/140.0.7339.41 Safari/537.36');
 });
+
+const pk = require('../dist/passkey');
+const nodeCrypto = require('crypto');
+
+test('passkey: ids, which sites may ask, which passkey, and a signature the site can verify', () => {
+  assert.equal(pk.credentialIdBytes('3f2a9c1e-7b4d-4e8a-9c1f-2d6b8e0a5c71').toString('hex'), '3f2a9c1e7b4d4e8a9c1f2d6b8e0a5c71');
+  assert.equal(pk.credentialIdBytes('b64.AQID').toString('hex'), '010203');
+  assert.ok(pk.rpIdAllowed('actssdev.service-now.com', 'actssdev.service-now.com'));
+  assert.ok(pk.rpIdAllowed('service-now.com', 'actssdev.service-now.com'));
+  assert.ok(!pk.rpIdAllowed('actss.service-now.com', 'actssdev.service-now.com'));
+  assert.ok(!pk.rpIdAllowed('com', 'actssdev.service-now.com'));
+  assert.ok(!pk.rpIdAllowed('evil.example', 'actssdev.service-now.com'));
+
+  const { privateKey, publicKey } = nodeCrypto.generateKeyPairSync('ec', { namedCurve: 'P-256' });
+  const key = { credentialId: '3f2a9c1e-7b4d-4e8a-9c1f-2d6b8e0a5c71', keyValue: privateKey.export({ format: 'der', type: 'pkcs8' }).toString('base64'), rpId: 'x.service-now.com', userHandle: 'dXNlcg', counter: '0' };
+  const other = { ...key, credentialId: 'b64.AQID', rpId: 'y.service-now.com' };
+  assert.equal(pk.choosePasskey([other, key], 'x.service-now.com', []), key);
+  assert.equal(pk.choosePasskey([other, key], 'x.service-now.com', ['AQID']), null); // listed id is for another site
+  assert.equal(pk.choosePasskey([key], 'x.service-now.com', [Buffer.from('3f2a9c1e7b4d4e8a9c1f2d6b8e0a5c71', 'hex').toString('base64url')]), key);
+
+  const a = pk.makeAssertion(key, { challenge: 'Y2hhbGxlbmdl', rpId: 'x.service-now.com', origin: 'https://x.service-now.com', allow: [], userVerified: true });
+  const cd = JSON.parse(Buffer.from(a.clientDataJSON, 'base64url').toString());
+  assert.deepEqual(cd, { type: 'webauthn.get', challenge: 'Y2hhbGxlbmdl', origin: 'https://x.service-now.com', crossOrigin: false });
+  const ad = Buffer.from(a.authenticatorData, 'base64url');
+  assert.ok(ad.subarray(0, 32).equals(nodeCrypto.createHash('sha256').update('x.service-now.com').digest()));
+  assert.equal(ad[32] & 0x05, 0x05);
+  const signed = Buffer.concat([ad, nodeCrypto.createHash('sha256').update(Buffer.from(a.clientDataJSON, 'base64url')).digest()]);
+  assert.ok(nodeCrypto.verify('sha256', signed, publicKey, Buffer.from(a.signature, 'base64url')));
+  assert.equal(a.userHandle, 'dXNlcg');
+});

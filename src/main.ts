@@ -11,6 +11,7 @@ import { SnClient, AuthError } from './servicenow';
 import { fetchJobs, fetchQueue, diffJobs, Job } from './work';
 import { Store, newId, WebAppName } from './store';
 import { plainChromeUA } from './ua';
+import { choosePasskey, makeAssertion, rpIdAllowed } from './passkey';
 import { dueStatus, dayKey, weekText, wrapText, standupText } from './today';
 import { searchCode, Hit } from './codesearch';
 import { buildPrompt, PromptMode } from './claudeprompt';
@@ -162,6 +163,7 @@ async function withSn<T>(envId: string, fn: (sn: SnClient, me: string, env: Env)
     throw new Error(`${env.id}: paused after a failed login so your account isn't locked. Fix the Bitwarden item, then use Options › Self-test (or unlock again).`);
   }
   const c = await bw.item(env.bitwardenItem, env.url);
+  if (!c.password) throw new Error(`${env.id}: Bitwarden item "${c.name}" has a passkey but no password. Syncing jobs and the dev tools use ServiceNow's REST API, which needs the password.`);
   try {
     const out = await fn(new SnClient(env.url, c), c.username, env);
     if (authBlocked.delete(env.id)) push();
@@ -221,6 +223,7 @@ function appView(name: WebAppName): WebContentsView {
     },
   });
   const wc = view.webContents;
+  guardFocus(wc);
   // Sign-in popups stay in the app (same session); other links go to your normal browser.
   wc.setWindowOpenHandler(({ url }) => {
     try {
@@ -389,6 +392,7 @@ async function refreshCalendar() {
       if (!calView) {
         prepareAppSession(WEB_APPS.outlook.partition);
         calView = new WebContentsView({ webPreferences: { partition: WEB_APPS.outlook.partition, backgroundThrottling: false } });
+        guardFocus(calView.webContents);
         calView.webContents.setAudioMuted(true);
         calView.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
       }
@@ -580,6 +584,32 @@ function layout() {
   for (const [n, v] of appViews) if (v === main || v === panelView) appLastUsed.set(n, Date.now());
 }
 
+// ---------- keyboard focus ----------
+// Pages load out of sight (Outlook, Teams, ServiceNow logins) and some put their cursor in a box as they do, which
+// takes the keyboard from whatever you're typing in. A page you can't see never keeps it, and an open dialog
+// (the master password box) keeps it until it closes.
+
+let typingIn: Electron.WebContents | null = null;
+
+function shownNow(wc: Electron.WebContents): boolean {
+  if (state.overlay || state.dragging) return false;
+  const p = store.data.panel;
+  const panelView = p.open && p.app !== state.section ? appViews.get(p.app) : undefined;
+  return visibleMainView()?.webContents === wc || panelView?.webContents === wc;
+}
+
+function guardFocus(wc: Electron.WebContents) {
+  wc.on('focus', () => {
+    if (shownNow(wc)) { typingIn = wc; return; }
+    // After the focus change has finished, or it simply wins again.
+    setTimeout(() => {
+      if (wc.isDestroyed() || shownNow(wc) || !wc.isFocused()) return;
+      const back = !state.overlay && typingIn && !typingIn.isDestroyed() && shownNow(typingIn) ? typingIn : win.webContents;
+      if (back !== wc) back.focus();
+    }, 0);
+  });
+}
+
 /** A click on the page closes a floating panel, like any drawer. */
 function pageMouseDown(wc: Electron.WebContents) {
   if (!store.data.panel.open || !panelFloats()) return;
@@ -601,6 +631,7 @@ const toastNow = { text: '', kind: '' };
 async function showToast(text: string, kind: 'info' | 'error', action?: { label: string; run: () => void }) {
   if (!toastView) {
     toastView = new WebContentsView({ webPreferences: { sandbox: true } });
+    guardFocus(toastView.webContents);
     toastView.setBackgroundColor('#00000000');
     toastView.webContents.on('before-mouse-event', (_e, i) => {
       if (i.type !== 'mouseDown') return;
@@ -1149,7 +1180,31 @@ function popupMenu(items: Electron.MenuItemConstructorOptions[]) {
   else m.popup({ window: win });
 }
 
+// ---------- passkeys ----------
+
+/**
+ * A ServiceNow tab asks for a passkey (the env-preload only forwards requests that follow a click or the app's own
+ * auto-login). Answered only for a tab of a configured instance, signing for that page's own origin, with a passkey
+ * Bitwarden holds for that site. Returns null when there's nothing to offer, so the page falls back to the usual prompt.
+ */
+async function passkeyRequest(e: Electron.IpcMainInvokeEvent, req: { challenge?: unknown; rpId?: unknown; allow?: unknown; userVerification?: unknown }) {
+  if (!cfg.passkeys) return null;
+  const env = tabs.envOfWebContents(e.sender);
+  const origin = e.senderFrame?.origin ?? '';
+  if (!env || !origin || e.senderFrame !== e.sender.mainFrame) return null;
+  const page = new URL(origin);
+  if (page.host !== new URL(env.url).host) return null;
+  const rpId = typeof req?.rpId === 'string' && req.rpId ? req.rpId : page.hostname;
+  if (!rpIdAllowed(rpId, page.hostname) || typeof req?.challenge !== 'string') return null;
+  if (!bw.unlocked) { push(`${env.id}: unlock Bitwarden to sign in with your passkey`); return null; }
+  const allow = Array.isArray(req.allow) ? req.allow.filter((x): x is string => typeof x === 'string') : [];
+  const pk = choosePasskey(await bw.passkeys(env.bitwardenItem, env.url), rpId, allow);
+  if (!pk) { push(`${env.id}: Bitwarden has no passkey for ${rpId}${allow.length ? ' that this page accepts' : ''}`); return null; }
+  return makeAssertion(pk, { challenge: req.challenge, rpId, origin, allow, userVerified: true });
+}
+
 function registerIpc() {
+  ipcMain.handle('passkey:get', (e, req) => passkeyRequest(e, req).catch((err) => { push(`Passkey: ${(err as Error).message}`); return null; }));
   handle('init', () => ({ envs: cfg.envs, schema: SCHEMA, defaults: DEFAULTS, shortcutNames: SHORTCUT_ACTIONS }));
   handle('show', (section: Section, envId?: string) => show(section, envId));
   handle('overlay', (on: boolean) => { state.overlay = on; layout(); });
@@ -1734,6 +1789,7 @@ app.whenReady().then(async () => {
     icon: path.join(__dirname, 'renderer', 'icon.png'),
     webPreferences: { preload: path.join(__dirname, 'preload.js'), spellcheck: cfg.spellcheck },
   });
+  win.webContents.on('focus', () => { typingIn = win.webContents; });
   Menu.setApplicationMenu(null); // our own shortcuts; the default menu's Ctrl+R would reload the app UI
   win.webContents.on('will-navigate', (e) => e.preventDefault()); // the app UI never navigates away
   win.webContents.setWindowOpenHandler(({ url }) => { openExternal(url); return { action: 'deny' }; });
@@ -1766,6 +1822,7 @@ app.whenReady().then(async () => {
     openInEnv: (envId, url) => void openInEnv(envId, url),
     matchShortcut: (input) => matchShortcut({ ctrl: input.control || input.meta, shift: input.shift, alt: input.alt, code: input.code, key: input.key, type: input.type }),
     onMouseDown: pageMouseDown,
+    guardFocus,
   });
   if (cfg.restoreTabs) tabs.restore(store.data.session);
 

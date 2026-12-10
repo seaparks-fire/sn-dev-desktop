@@ -4,7 +4,7 @@ import fs from 'fs';
 import path from 'path';
 import { BrowserWindow, WebContentsView, Menu, MenuItemConstructorOptions, clipboard, session, shell, app } from 'electron';
 import type { Config, Env } from './config';
-import type { Bitwarden } from './bitwarden';
+import type { Bitwarden, BwItem } from './bitwarden';
 import type { Session, TabGroup, SavedTab, HistoryItem } from './store';
 import { loginScript, PROD_GUARD } from './inject';
 import { newId } from './store';
@@ -41,6 +41,8 @@ interface Deps {
   openInEnv: (envId: string, url: string) => void;
   matchShortcut: (input: Electron.Input) => string | null;
   onMouseDown: (wc: Electron.WebContents) => void;
+  /** Pages out of sight mustn't take the keyboard (see main.ts). */
+  guardFocus: (wc: Electron.WebContents) => void;
 }
 
 /** The instance's own login page. Single sign-on can't work from a personal PC, so every sign-in goes here. */
@@ -52,6 +54,11 @@ export function loginUrl(envUrl: string): string {
 export function looksLikeSso(url: string): boolean {
   return /SAMLRequest|SAMLResponse|[?&]wa=wsignin|oauth2\/(v2\.0\/)?authorize|\/adfs\/|\/\/login\.(microsoftonline|microsoft|windows)\.(com|net)\/|\/\/[^/]*\.(okta|oktapreview|onelogin|pingone|auth0)\.com\//i.test(url);
 }
+
+// A visible button or link offering a passkey (ServiceNow sign-in or MFA page).
+const PASSKEY_BUTTON = `[...document.querySelectorAll('button, a, input[type=button], input[type=submit], [role=button]')].find((e) => /passkey|security key/i.test(e.innerText || e.value || e.getAttribute('aria-label') || '') && e.offsetParent !== null)`;
+const HAS_PASSKEY_BUTTON = `!!${PASSKEY_BUTTON}`;
+const PRESS_PASSKEY_BUTTON = `(() => { const b = ${PASSKEY_BUTTON}; if (b) b.click(); return !!b; })()`;
 
 const isLoginPage = (url: string) => /\/(login\.do|login_redirect\.do|login_with_sso\.do|logout\.do|login-submit)\b/i.test(url);
 
@@ -65,6 +72,7 @@ export class EnvTabs {
   autofillPaused = new Set<string>();
   private closed: SavedTab[] = [];
   private loginAttempt = new Map<string, number>(); // tab id -> time we submitted the login form
+  private passkeyAttempt = new Map<string, number>(); // tab id -> when auto-login last pressed the passkey button
   private ssoBounce = new Map<string, number>(); // tab id -> when we last turned a single sign-on redirect into login.do
   private wanted = new Map<string, string>(); // tab id -> the page it was opening when it was sent to sign in
   private sessionsReady = new Set<string>();
@@ -73,6 +81,12 @@ export class EnvTabs {
 
   private env(id: string): Env {
     return this.d.cfg.envs.find((e) => e.id === id)!;
+  }
+
+  /** The instance a ServiceNow tab belongs to (not popups or other windows). */
+  envOfWebContents(wc: Electron.WebContents): Env | undefined {
+    const t = this.tabs.find((x) => x.view?.webContents === wc);
+    return t ? this.env(t.env) : undefined;
   }
 
   allowedHost(env: Env, url: string): boolean {
@@ -423,8 +437,9 @@ export class EnvTabs {
     if (tab.view) return;
     const env = this.env(tab.env);
     await this.prepareSession(env);
-    const view = new WebContentsView({ webPreferences: { partition: partitionFor(env), spellcheck: this.d.cfg.spellcheck } });
+    const view = new WebContentsView({ webPreferences: { partition: partitionFor(env), spellcheck: this.d.cfg.spellcheck, preload: path.join(__dirname, 'env-preload.js') } });
     const wc = view.webContents;
+    this.d.guardFocus(wc);
     tab.view = view;
     tab.loading = true;
 
@@ -619,26 +634,44 @@ export class EnvTabs {
     let host = '';
     try { host = new URL(wc.getURL()).host; } catch { return; }
     if (host !== new URL(env.url).host) return; // never fill another site's form
-    const onLogin = await wc.executeJavaScript(`!!document.getElementById('user_password')`).catch(() => false);
-    if (!onLogin) return;
-    const last = this.loginAttempt.get(tab.id) ?? 0;
-    if (Date.now() - last < 30_000) {
-      this.autofillPaused.add(env.id);
-      this.d.push(`${env.id}: login failed, so auto-login is paused to avoid locking your account. Check the Bitwarden item, then click Retry login.`);
-      return;
-    }
+    const page = await wc.executeJavaScript(`({ password: !!document.getElementById('user_password'), passkey: ${HAS_PASSKEY_BUTTON} })`).catch(() => null) as { password: boolean; passkey: boolean } | null;
+    if (!page || (!page.password && !page.passkey)) return;
+    let c: BwItem;
     try {
-      const c = await this.d.bw.item(env.bitwardenItem, env.url);
-      const filled = await wc.executeJavaScript(loginScript(c.username, c.password));
-      if (filled) this.loginAttempt.set(tab.id, Date.now());
+      c = await this.d.bw.item(env.bitwardenItem, env.url);
     } catch (e) {
       this.d.push(`${env.id}: ${(e as Error).message}`);
+      return;
+    }
+    // A password form and a password to put in it: fill and submit.
+    if (page.password && c.password) {
+      const last = this.loginAttempt.get(tab.id) ?? 0;
+      if (Date.now() - last < 30_000) {
+        this.autofillPaused.add(env.id);
+        this.d.push(`${env.id}: login failed, so auto-login is paused to avoid locking your account. Check the Bitwarden item, then click Retry login.`);
+        return;
+      }
+      const filled = await wc.executeJavaScript(loginScript(c.username, c.password)).catch(() => false);
+      if (filled) this.loginAttempt.set(tab.id, Date.now());
+      return;
+    }
+    // Otherwise a passkey button (sign-in or MFA): press it as a user gesture, and the app's passkey answers it.
+    if (page.passkey && this.d.cfg.passkeys && c.passkeys.length) {
+      const last = this.passkeyAttempt.get(tab.id) ?? 0;
+      if (Date.now() - last < 30_000) {
+        this.autofillPaused.add(env.id);
+        this.d.push(`${env.id}: passkey sign-in didn't go through, so auto-login is paused. Try the passkey button yourself, or click Retry login.`);
+        return;
+      }
+      this.passkeyAttempt.set(tab.id, Date.now());
+      this.loginAttempt.set(tab.id, Date.now()); // counts as a sign-in for "carry on to the page you wanted"
+      await wc.executeJavaScript(PRESS_PASSKEY_BUTTON, true).catch(() => undefined);
     }
   }
 
   retryLogin(envId: string) {
     this.autofillPaused.delete(envId);
-    for (const t of this.forEnv(envId)) this.loginAttempt.delete(t.id);
+    for (const t of this.forEnv(envId)) { this.loginAttempt.delete(t.id); this.passkeyAttempt.delete(t.id); }
     const t = this.activeTab(envId);
     if (t) void this.autofill(t);
   }
@@ -646,6 +679,7 @@ export class EnvTabs {
   resumeAll() {
     this.autofillPaused.clear();
     this.loginAttempt.clear();
+    this.passkeyAttempt.clear();
     for (const t of this.tabs) void this.autofill(t);
   }
 }

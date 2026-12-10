@@ -327,6 +327,12 @@ $('main').addEventListener('mousedown', () => { if (S && S.panelFloat && S.store
 
 // ---------- dialogs ----------
 
+// Back in the window with a dialog open: put the cursor back in it.
+window.addEventListener('focus', () => {
+  const d = document.querySelector('dialog[open]');
+  if (d && !d.contains(document.activeElement)) d.querySelector('input:not([type=hidden]), select, textarea, button')?.focus();
+});
+
 function withOverlay(dialog) {
   api.call('overlay', true);
   dialog.showModal();
