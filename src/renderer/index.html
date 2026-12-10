@@ -1,0 +1,58 @@
+<!doctype html>
+<html lang="en-AU">
+<head>
+<meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; style-src 'self' 'unsafe-inline'; media-src 'self'; img-src 'self' data:">
+<title>SN Dev Desktop</title>
+<link rel="stylesheet" href="styles.css">
+</head>
+<body>
+<nav id="side" aria-label="Main">
+  <div id="nav"></div>
+  <div id="toast" class="toast" role="status" aria-live="polite" hidden></div>
+</nav>
+
+<div id="main">
+  <header id="header"></header>
+  <div id="tabstrip" class="strip" role="tablist" aria-label="Tabs" hidden></div>
+  <div id="toolbar" class="strip" hidden></div>
+  <div id="bookmarks" class="strip" aria-label="Bookmarks" hidden></div>
+  <div id="banner" hidden>PRODUCTION · changes here affect real users</div>
+  <section id="page"></section>
+</div>
+
+<aside id="panel" aria-label="Side panel" hidden>
+  <div id="handle" role="separator" aria-orientation="vertical" aria-label="Drag to resize the side panel" title="Drag to resize · double-click for options"></div>
+  <div id="panelhead"></div>
+  <div id="panelbody"></div>
+</aside>
+
+<div id="dragshield" hidden></div>
+
+<dialog id="unlock" aria-labelledby="unlockh">
+  <form method="dialog" id="unlockform">
+    <h2 id="unlockh">Unlock Bitwarden</h2>
+    <label>Master password <input type="password" id="pw" autocomplete="off" required></label>
+    <p class="hint">Used once to unlock the vault, never stored.</p>
+    <p class="error" id="unlockerr" role="alert"></p>
+    <div class="row"><button value="cancel" formnovalidate>Cancel</button><button value="ok" class="primary" id="unlockbtn">Unlock</button></div>
+  </form>
+</dialog>
+
+<dialog id="palette" class="palette" aria-label="Command palette">
+  <input id="paletteinput" placeholder="Ticket number, sys_id, /path, job, tab, bookmark, snippet or command…" aria-label="Search or run a command" role="combobox" aria-controls="palettelist" aria-expanded="true" autocomplete="off" spellcheck="false">
+  <ul id="palettelist" role="listbox"></ul>
+  <div class="pfoot muted tiny">↑↓ to move · Enter to run · Esc to close</div>
+</dialog>
+
+<dialog id="askdialog"></dialog>
+
+<script src="core.js"></script>
+<script src="chrome.js"></script>
+<script src="pages.js"></script>
+<script src="tools.js"></script>
+<script src="options.js"></script>
+<script src="palette.js"></script>
+<script src="main.js"></script>
+</body>
+</html>

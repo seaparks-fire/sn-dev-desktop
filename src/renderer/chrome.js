@@ -1,0 +1,344 @@
+// Window chrome: sidebar, browser strips (env tabs, page tabs, toolbar, bookmarks), side panel, dialogs.
+'use strict';
+
+const SECTION_NAMES = { today: 'Today', work: 'My work', browser: 'Browser', code: 'Code search', tools: 'Dev tools', notes: 'Notes', outlook: 'Outlook', teams: 'Teams', claude: 'Claude', settings: 'Options' };
+const WEB_APP = { outlook: 'Outlook', teams: 'Teams', claude: 'Claude' };
+let findOpen = false;
+let findText = '';
+let found = null;
+
+function renderChrome(force) {
+  region($('nav'), sidebar, force);
+  const browser = S.section === 'browser';
+  $('tabstrip').hidden = !browser;
+  $('toolbar').hidden = !browser;
+  $('bookmarks').hidden = !browser || !S.store.bookmarksBar;
+  $('banner').hidden = !(browser && S.prod && S.cfg.prodBanner);
+  region($('header'), header, force);
+  if (browser) {
+    region($('tabstrip'), tabstrip, force);
+    region($('toolbar'), toolbar, force);
+    if (S.store.bookmarksBar) region($('bookmarks'), bookmarksBar, force);
+  }
+  renderPanel(force);
+  if (S.message) { toast(S.message, /fail|paused|refused|error|can't|couldn't/i.test(S.message) ? 'error' : 'info'); S.message = null; }
+}
+
+// ---------- sidebar ----------
+
+function badgeFor(id) {
+  if (id === 'work') return S.jobs.length || '';
+  if (WEB_APP[id] && S.cfg.showBadges) return S.unread[id] || '';
+  return '';
+}
+
+function sidebar() {
+  const hidden = new Set(S.cfg.sidebarHidden);
+  const items = S.cfg.sidebarItems.filter((id) => !hidden.has(id) || id === 'settings');
+  const panel = S.store.panel;
+  const out = [h('div', { class: 'brand' }, 'SN Dev Desktop')];
+  for (const id of items) {
+    const isApp = !!WEB_APP[id];
+    const inPanel = isApp && panel.open && panel.app === id;
+    const current = S.section === id || inPanel;
+    out.push(h('button', {
+      class: 'navbtn' + (inPanel ? ' in-panel' : ''), 'aria-current': current ? 'page' : null,
+      title: isApp && S.cfg.panelApps.includes(id) ? `${WEB_APP[id]}: opens in the side panel (right-click for full width)` : SECTION_NAMES[id],
+      onclick: () => (isApp && S.cfg.panelApps.includes(id) ? api.call('panel:toggle', id) : api.call('show', id)),
+      oncontextmenu: isApp ? (e) => { e.preventDefault(); api.call('show', id); } : null,
+    }, h('span', {}, SECTION_NAMES[id]), badgeFor(id) ? h('span', { class: 'badge' + (isApp ? ' hot' : '') }, badgeFor(id)) : null));
+  }
+  if (S.cfg.showEnvsInSidebar) {
+    out.push(h('div', { class: 'label' }, 'Environments'));
+    for (const e of S.cfg.envs) {
+      out.push(h('button', { class: 'navbtn', onclick: () => api.call('show', 'browser', e.id), title: e.url },
+        h('span', {}, h('span', { class: 'dot', style: `background:${e.color}` }), e.id),
+        S.tabCounts[e.id] ? h('span', { class: 'badge' }, S.tabCounts[e.id]) : null));
+    }
+  }
+  out.push(h('div', { class: 'grow' }));
+  out.push(h('button', { class: 'navbtn small', onclick: () => api.call('notify:menu'), title: 'Mute or test notifications' },
+    h('span', {}, h('span', { class: 'dot', style: `background:${S.muted ? 'var(--warn)' : 'var(--accent)'}` }), S.muted ? `Muted until ${new Date(S.store.notify.muteUntil).toLocaleTimeString('en-AU', { hour: 'numeric', minute: '2-digit' })}` : 'Notifications on')));
+  out.push(h('div', { class: 'bw' },
+    h('div', {}, h('span', { class: 'dot', style: `background:${S.bw.unlocked ? 'var(--accent)' : 'var(--muted)'}` }), S.bw.unlocked ? 'Bitwarden unlocked' : 'Bitwarden locked'),
+    S.bw.unlocked ? h('button', { onclick: () => act(() => api.call('bw:lock')) }, 'Lock') : h('button', { class: 'primary', onclick: openUnlock }, 'Unlock')));
+  if (S.update.status === 'ready') out.push(h('button', { class: 'primary', onclick: () => api.call('update:install') }, `Restart to update (${S.update.version})`));
+  return out;
+}
+
+// ---------- browser: env tabs row ----------
+
+function header() {
+  if (S.section === 'browser') {
+    const paused = S.autofillPaused.includes(S.env) || S.authBlocked[S.env];
+    return [
+      h('div', { class: 'envtabs', role: 'tablist', 'aria-label': 'Environments' }, ...S.cfg.envs.map((e) => h('button', {
+        class: 'tab', role: 'tab', 'aria-selected': String(e.id === S.env), title: e.url,
+        style: `border-bottom-color:${e.id === S.env ? e.color : 'transparent'}`, onclick: () => api.call('show', 'browser', e.id),
+      }, h('span', { class: 'dot', style: `background:${e.color}` }), e.id, e.prod ? h('span', { class: 'pill p2 tiny' }, 'PROD') : null))),
+      h('div', { class: 'end' },
+        h('span', { class: 'meta', title: S.ext }, S.ext.replace(/^SN Utils /, 'SN Utils: ')),
+        paused ? h('button', { class: 'warnbtn', onclick: () => api.call('retryLogin', S.env), title: S.authBlocked[S.env] || 'Auto-login paused after a failed attempt' }, 'Retry login') : null,
+        h('button', { onclick: () => act(() => api.call('bw:totp')), title: 'Copy the MFA code from Bitwarden' }, 'MFA code')),
+    ];
+  }
+  if (WEB_APP[S.section]) {
+    return [h('h1', {}, WEB_APP[S.section]), h('div', { class: 'end' },
+      S.section === 'teams' && S.cfg.presenceKeepAlive ? h('button', { onclick: () => api.call('presence:set', !S.presence), 'aria-pressed': String(S.presence), title: 'Keeps you Available while you\'re using the PC' },
+        h('span', { class: 'dot', style: `background:${S.presence ? 'var(--accent)' : 'var(--muted)'}` }), S.presence ? `Presence follows activity (${S.cfg.presenceIdleMinutes} min)` : 'Presence keep-alive off') : null,
+      findBox(),
+      S.cfg.panelApps.includes(S.section) ? h('button', { onclick: () => api.call('panel:toggle', S.section), title: 'Move to the side panel' }, 'Open in side panel') : null,
+      h('button', { onclick: () => api.call('nav', 'back'), 'aria-label': 'Back' }, '←'),
+      h('button', { onclick: () => api.call('nav', 'reload'), 'aria-label': 'Reload' }, '⟳'))];
+  }
+  return [h('h1', {}, SECTION_NAMES[S.section] || ''), h('div', { class: 'end' },
+    h('button', { class: 'ghost', onclick: openPalette, title: 'Jump to anything' }, 'Search or run a command… ', h('kbd', {}, S.cfg.shortcuts.palette || '')))];
+}
+
+// ---------- browser: page tabs with groups ----------
+
+let dragTab = null;
+function tabstrip() {
+  const b = S.browser;
+  const groups = Object.fromEntries(b.groups.map((g) => [g.id, g]));
+  const out = [];
+  let lastGroup = null;
+  for (const t of b.tabs) {
+    const g = t.groupId && groups[t.groupId];
+    if (g && g.id !== lastGroup) {
+      out.push(h('button', {
+        class: 'grouplabel', style: `background:${g.hex};color:${contrastText(g.hex)}`, title: 'Click to collapse or expand · right-click for options',
+        onclick: () => api.call('group:update', g.id, { collapsed: !g.collapsed }), oncontextmenu: (e) => { e.preventDefault(); api.call('group:menu', g.id); },
+      }, g.name || ' ', g.collapsed ? ` (${b.tabs.filter((x) => x.groupId === g.id).length})` : ''));
+    }
+    lastGroup = g ? g.id : null;
+    if (g && g.collapsed && !t.active) continue;
+    out.push(h('div', {
+      class: 'ptab' + (t.active ? ' active' : '') + (t.unloaded ? ' unloaded' : '') + (t.pinned ? ' pinned' : ''),
+      style: g ? `box-shadow: inset 0 -2px 0 ${g.hex}` : null,
+      title: `${t.title}\n${t.url}${t.unloaded ? '\n(asleep to save memory, opens instantly)' : ''}`,
+      draggable: 'true', role: 'tab', 'aria-selected': String(t.active), tabindex: '0',
+      onclick: () => api.call('tab:select', t.id),
+      onauxclick: (e) => { if (e.button === 1) api.call('tab:close', t.id); },
+      oncontextmenu: (e) => { e.preventDefault(); api.call('tab:menu', t.id); },
+      onkeydown: (e) => { if (e.key === 'Enter') api.call('tab:select', t.id); if (e.key === 'Delete') api.call('tab:close', t.id); },
+      ondragstart: () => { dragTab = t.id; },
+      ondragover: (e) => e.preventDefault(),
+      ondrop: (e) => { e.preventDefault(); if (dragTab) api.call('tab:move', dragTab, t.id); dragTab = null; },
+    },
+    t.loading ? h('span', { class: 'spinner', 'aria-hidden': 'true' }) : null,
+    t.pinned ? h('span', { class: 'pin', 'aria-label': 'Pinned' }, '•') : h('span', { class: 'ttl' }, shortTitle(t.title)),
+    t.pinned ? null : h('button', { class: 'x', 'aria-label': `Close ${t.title}`, onclick: (e) => { e.stopPropagation(); api.call('tab:close', t.id); } }, '✕')));
+  }
+  out.push(h('button', { class: 'newtab', 'aria-label': 'New tab', title: `New tab (${S.cfg.shortcuts.newTab})`, onclick: () => api.call('tab:new'),
+    ondragover: (e) => e.preventDefault(), ondrop: (e) => { e.preventDefault(); if (dragTab) api.call('tab:move', dragTab, null); dragTab = null; } }, '+'));
+  if (!b.tabs.length) out.push(h('span', { class: 'muted', style: 'align-self:center;margin-left:8px' }, `No tabs open. Press + or ${S.cfg.shortcuts.newTab}.`));
+  return out;
+}
+const shortTitle = (t) => String(t).replace(/\s*\|\s*ServiceNow\s*$/i, '').slice(0, 40) || 'New tab';
+
+// ---------- browser: toolbar ----------
+
+function toolbar() {
+  const b = S.browser;
+  const env = envById(S.env);
+  let shown = b.url;
+  try { const u = new URL(b.url); if (env && u.origin === new URL(env.url).origin) shown = u.pathname + u.search + u.hash; } catch { /* keep */ }
+  const addr = h('input', {
+    id: 'address', value: shown, 'aria-label': 'Address: a path, ticket number, sys_id, table.list or search', spellcheck: 'false',
+    placeholder: 'Path, INC/SCTASK number, sys_id, incident.list, or search',
+    onfocus: (e) => e.target.select(),
+    onkeydown: (e) => {
+      if (e.key === 'Enter') { const v = e.target.value; e.target.blur(); act(() => api.call('address', v)); }
+      if (e.key === 'Escape') { e.target.value = shown; e.target.blur(); }
+    },
+  });
+  const bookmarked = S.store.bookmarks.some((bm) => (bm.env === '*' || bm.env === S.env) && shown && bm.path === shown);
+  return [
+    h('button', { 'aria-label': 'Back', title: `Back (${S.cfg.shortcuts.back})`, disabled: !b.canBack, onclick: () => api.call('nav', 'back') }, '←'),
+    h('button', { 'aria-label': 'Forward', title: `Forward (${S.cfg.shortcuts.forward})`, disabled: !b.canForward, onclick: () => api.call('nav', 'forward') }, '→'),
+    h('button', { 'aria-label': 'Reload', title: `Reload (${S.cfg.shortcuts.reload})`, onclick: () => api.call('nav', 'reload') }, '⟳'),
+    h('div', { class: 'addr' }, h('span', { class: 'dot', style: `background:${env ? env.color : 'var(--muted)'}` }), addr,
+      h('button', { class: 'icon', 'aria-label': bookmarked ? 'Bookmarked' : 'Bookmark this page', title: `Bookmark (${S.cfg.shortcuts.bookmark})`, onclick: () => api.call('bm:add') }, bookmarked ? '★' : '☆')),
+    b.zoom !== 100 ? h('button', { title: 'Reset zoom', onclick: () => api.call('zoom', 'reset') }, `${b.zoom}%`) : null,
+    findBox(),
+    h('select', { 'aria-label': 'Open this page in another environment', title: 'Open this page in…', onchange: (e) => { if (e.target.value) api.call('openIn', e.target.value); e.target.value = ''; } },
+      h('option', { value: '' }, 'Open in…'), ...S.cfg.envs.filter((e) => e.id !== S.env).map((e) => h('option', { value: e.id }, e.id))),
+    h('button', { 'aria-label': 'Copy address', title: 'Copy address', onclick: () => api.call('copyUrl') }, '⧉'),
+    h('button', { 'aria-label': 'Downloads', title: 'Downloads', onclick: () => api.call('downloads:menu') }, '⬇', S.downloads ? h('span', { class: 'badge hot' }, S.downloads) : null),
+    h('button', { 'aria-label': 'Reopen closed tab', title: `Reopen closed tab (${S.cfg.shortcuts.reopenTab})`, disabled: !b.closedCount, onclick: () => api.call('tab:reopen') }, '↺'),
+  ];
+}
+
+function findBox() {
+  if (!findOpen) return h('button', { 'aria-label': 'Find in page', title: `Find in page (${S.cfg.shortcuts.find})`, onclick: openFind }, '⌕');
+  const input = h('input', {
+    id: 'findinput', class: 'find', value: findText, placeholder: 'Find in page', 'aria-label': 'Find in page',
+    oninput: (e) => { findText = e.target.value; api.call('find', findText, true, false); },
+    onkeydown: (e) => {
+      if (e.key === 'Enter') api.call('find', findText, !e.shiftKey, true);
+      if (e.key === 'Escape') closeFind();
+    },
+  });
+  return h('span', { class: 'findbox' }, input, h('span', { class: 'muted tiny', id: 'foundcount' }, found ? `${found.active}/${found.total}` : ''),
+    h('button', { class: 'icon', 'aria-label': 'Previous match', onclick: () => api.call('find', findText, false, true) }, '↑'),
+    h('button', { class: 'icon', 'aria-label': 'Next match', onclick: () => api.call('find', findText, true, true) }, '↓'),
+    h('button', { class: 'icon', 'aria-label': 'Close find', onclick: closeFind }, '✕'));
+}
+function openFind() {
+  if (!['browser', 'outlook', 'teams', 'claude'].includes(S.section)) { const i = document.querySelector('#page input[type=search]'); if (i) i.focus(); return; }
+  findOpen = true;
+  render(true);
+  const i = $('findinput');
+  if (i) { i.focus(); i.select(); }
+}
+function closeFind() {
+  findOpen = false;
+  found = null;
+  api.call('find:stop');
+  render(true);
+}
+function focusAddress() {
+  if (S.section !== 'browser') return;
+  const a = $('address');
+  if (a) { a.focus(); a.select(); }
+}
+api.on('found', (r) => { found = r; const c = $('foundcount'); if (c) c.textContent = `${r.active}/${r.total}`; });
+
+// ---------- bookmarks bar ----------
+
+function bookmarksBar() {
+  const mine = S.store.bookmarks.filter((b) => b.env === '*' || b.env === S.env);
+  const loose = mine.filter((b) => !b.folder);
+  const folders = [...new Set(mine.filter((b) => b.folder).map((b) => b.folder))];
+  if (!mine.length) return h('span', { class: 'muted tiny' }, `Bookmark pages with ☆ or ${S.cfg.shortcuts.bookmark}. They work in every environment unless you limit them.`);
+  return [
+    ...folders.map((f) => h('button', { class: 'bm folder', onclick: () => api.call('bm:folder', f) }, '▸ ', f)),
+    ...loose.map((b) => h('button', {
+      class: 'bm', title: `${b.path}${b.env === '*' ? '' : ` (${b.env} only)`}\nCtrl+click: new tab · right-click: options`,
+      onclick: (e) => api.call('bm:open', b.id, e.ctrlKey || e.metaKey),
+      onauxclick: (e) => { if (e.button === 1) api.call('bm:open', b.id, true); },
+      oncontextmenu: (e) => { e.preventDefault(); api.call('bm:menu', b.id); },
+    }, b.title)),
+  ];
+}
+
+// ---------- side panel ----------
+
+let dragX = null;
+function renderPanel(force) {
+  const p = S.store.panel;
+  const panel = $('panel');
+  const width = S.panelWidth;
+  panel.hidden = !p.open;
+  document.documentElement.style.setProperty('--panel-w', `${p.open ? width : 0}px`);
+  if (!p.open) return;
+  region($('panelhead'), () => [
+    ...S.cfg.panelApps.map((a) => h('button', { class: 'papp' + (p.app === a ? ' on' : ''), onclick: () => api.call('panel:toggle', a), 'aria-pressed': String(p.app === a) },
+      WEB_APP[a], S.cfg.showBadges && S.unread[a] ? h('span', { class: 'badge hot' }, S.unread[a]) : null)),
+    h('span', { class: 'grow' }),
+    h('button', { class: 'icon', 'aria-label': 'Back', onclick: () => api.call('app:nav', p.app, 'back') }, '←'),
+    h('button', { class: 'icon', 'aria-label': 'Reload', onclick: () => api.call('app:nav', p.app, 'reload') }, '⟳'),
+    h('button', { class: 'icon', 'aria-label': 'Open full width', title: 'Open full width', onclick: () => api.call('panel:full') }, '⤢'),
+    h('button', { class: 'icon', 'aria-label': 'Panel options', title: 'Width, side and more', onclick: () => api.call('panel:menu') }, '⋯'),
+    h('button', { class: 'icon', 'aria-label': 'Close panel', title: `Close (${S.cfg.shortcuts.panelClose})`, onclick: () => api.call('panel:close') }, '✕'),
+  ], force);
+  $('panelbody').textContent = S.dragging ? WEB_APP[p.app] : '';
+}
+api.on('panel-width', (w) => {
+  document.documentElement.style.setProperty('--panel-w', `${w}px`);
+  $('panel').hidden = w <= 0 && !S.store.panel.open;
+});
+
+// Resizing: web pages swallow mouse events, so they're hidden while you drag and a shield catches the mouse.
+$('handle').addEventListener('mousedown', (e) => {
+  e.preventDefault();
+  dragX = { startX: e.clientX, startW: S.panelWidth };
+  $('dragshield').hidden = false;
+  api.call('panel:drag', true);
+});
+$('dragshield').addEventListener('mousemove', (e) => {
+  if (!dragX) return;
+  const left = S.store.panel.side === 'left';
+  const w = Math.max(320, Math.min(window.innerWidth - 620, dragX.startW + (left ? e.clientX - dragX.startX : dragX.startX - e.clientX)));
+  S.panelWidth = w;
+  document.documentElement.style.setProperty('--panel-w', `${w}px`);
+  api.call('panel:resize', w);
+});
+$('dragshield').addEventListener('mouseup', () => {
+  dragX = null;
+  $('dragshield').hidden = true;
+  api.call('panel:drag', false);
+});
+$('handle').addEventListener('dblclick', () => api.call('panel:menu'));
+
+// ---------- dialogs ----------
+
+function withOverlay(dialog) {
+  api.call('overlay', true);
+  dialog.showModal();
+  dialog.addEventListener('close', () => api.call('overlay', false), { once: true });
+}
+
+function openUnlock() {
+  $('unlockerr').textContent = '';
+  $('pw').value = '';
+  withOverlay($('unlock'));
+}
+$('unlockform').addEventListener('submit', async (e) => {
+  if (e.submitter && e.submitter.value === 'cancel') return;
+  e.preventDefault();
+  const pw = $('pw').value;
+  $('unlockbtn').disabled = true;
+  $('unlockbtn').textContent = 'Unlocking…';
+  try {
+    await api.call('bw:unlock', pw);
+    $('pw').value = '';
+    $('unlock').close();
+  } catch (err) {
+    $('unlockerr').textContent = errText(err);
+  } finally {
+    $('unlockbtn').disabled = false;
+    $('unlockbtn').textContent = 'Unlock';
+  }
+});
+
+/** A small form dialog. fields: [{name, label, value, type?, options?}] → resolves to values or null. */
+function askForm(title, fields) {
+  return new Promise((resolve) => {
+    const d = $('askdialog');
+    const inputs = {};
+    const form = h('form', { method: 'dialog' }, h('h2', {}, title),
+      ...fields.map((f) => {
+        const el = f.options
+          ? h('select', {}, ...f.options.map(([v, l]) => h('option', { value: v, selected: v === f.value }, l)))
+          : h('input', { value: f.value ?? '', type: f.type || 'text', autocomplete: 'off' });
+        inputs[f.name] = el;
+        return h('label', {}, f.label, el);
+      }),
+      h('div', { class: 'row' }, h('button', { value: 'cancel', formnovalidate: true }, 'Cancel'), h('button', { value: 'ok', class: 'primary' }, 'Save')));
+    d.replaceChildren(form);
+    d.addEventListener('close', () => resolve(d.returnValue === 'ok' ? Object.fromEntries(Object.entries(inputs).map(([k, el]) => [k, el.value])) : null), { once: true });
+    withOverlay(d);
+    const first = Object.values(inputs)[0];
+    if (first) { first.focus(); if (first.select) first.select(); }
+  });
+}
+
+api.on('group-rename', async (id) => {
+  const g = S.browser.groups.find((x) => x.id === id);
+  const r = await askForm('Name this group', [{ name: 'name', label: 'Name', value: g ? g.name : '' }]);
+  if (r) api.call('group:update', id, { name: r.name.trim() });
+});
+
+api.on('bm-edit', async (id) => {
+  const b = S.store.bookmarks.find((x) => x.id === id);
+  if (!b) return;
+  const r = await askForm('Edit bookmark', [
+    { name: 'title', label: 'Name', value: b.title },
+    { name: 'path', label: 'Path', value: b.path },
+    { name: 'env', label: 'Works in', value: b.env, options: [['*', 'Every environment'], ...S.cfg.envs.map((e) => [e.id, `${e.id} only`])] },
+    { name: 'folder', label: 'Folder (optional)', value: b.folder },
+  ]);
+  if (r) act(() => api.call('bm:update', { ...b, ...r }));
+});

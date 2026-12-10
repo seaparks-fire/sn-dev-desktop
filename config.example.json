@@ -1,0 +1,16 @@
+{
+  "snUtilsPath": null,
+  "bwPath": "bw",
+  "autoLockMinutes": 30,
+  "workEnv": "PROD",
+  "syncMinutes": 5,
+  "codeSearchEnv": "DEV",
+  "claudeProjectUrl": "https://claude.ai/projects",
+  "presenceIdleMinutes": 15,
+  "envs": [
+    { "id": "TempDev", "url": "https://tempdev100.service-now.com", "color": "#a78bfa", "bitwardenItem": "ServiceNow TempDev" },
+    { "id": "DEV", "url": "https://actssdev.service-now.com", "color": "#60a5fa", "bitwardenItem": "ServiceNow DEV" },
+    { "id": "TEST", "url": "https://YOUR-TEST.service-now.com", "color": "#fbbf24", "bitwardenItem": "ServiceNow TEST" },
+    { "id": "PROD", "url": "https://YOUR-PROD.service-now.com", "color": "#f87171", "prod": true, "bitwardenItem": "ServiceNow PROD" }
+  ]
+}

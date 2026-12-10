@@ -1,0 +1,110 @@
+// End-to-end test: runs the real app against test/fake-sn.js and test/fake-bw.js, then checks what happened.
+const fs = require('fs');
+const os = require('os');
+const path = require('path');
+const { spawn } = require('child_process');
+const fakeSn = require('./fake-sn');
+
+fakeSn.start((server, base, log) => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'sndd-'));
+  const fakeBw = path.resolve(__dirname, 'fake-bw.js');
+  fs.chmodSync(fakeBw, 0o755);
+  const config = {
+    snUtilsPath: path.resolve(__dirname, 'fixtures/dummy-ext'),
+    bwPath: fakeBw,
+    workEnv: 'PROD',
+    codeSearchEnv: 'DEV',
+    claudeProjectUrl: `${base}/claude`,
+    outlookUrl: `${base}/outlook`,
+    teamsUrl: `${base}/teams`,
+    startSection: 'today',
+    envs: [
+      { id: 'DEV', url: `${base}/dev`, color: '#60a5fa', bitwardenItem: 'SN DEV' },
+      { id: 'TEST', url: `${base}/test`, color: '#fbbf24', bitwardenItem: 'SN BAD' },
+      { id: 'PROD', url: `${base}/prod`, color: '#f87171', prod: true, bitwardenItem: 'SN PROD' },
+    ],
+  };
+  const cfgFile = path.join(tmp, 'config.json');
+  fs.writeFileSync(cfgFile, JSON.stringify(config));
+  const out = path.join(tmp, 'out');
+  const args = [require('electron'), '.', `--user-data-dir=${path.join(tmp, 'ud')}`];
+  if (process.getuid && process.getuid() === 0) args.push('--no-sandbox'); // root CI containers only
+  const env = { ...process.env, SNDD_CONFIG: cfgFile, SNDD_SMOKE: out, SNDD_FAKE_BASE: base };
+  const [cmd, cargs] = process.platform === 'linux' && !process.env.DISPLAY
+    ? ['xvfb-run', ['-a', '-s', '-screen 0 1440x900x24', ...args]]
+    : [args[0], args.slice(1)];
+  const child = spawn(cmd, cargs, { env, stdio: ['ignore', 'inherit', 'pipe'] });
+  let stderr = '';
+  child.stderr.on('data', (d) => { stderr += d; if (!/dbus|Fontconfig|NODE_OPTION|libva|viz_main|gpu/i.test(d)) process.stderr.write(d); });
+  const killer = setTimeout(() => child.kill('SIGKILL'), 180000);
+
+  child.on('exit', (status) => {
+    clearTimeout(killer);
+    server.close();
+    let r;
+    try { r = JSON.parse(fs.readFileSync(path.join(out, 'results.json'), 'utf8')); } catch { console.error('No results: the app crashed or hung.'); process.exit(1); }
+    if (process.env.SNDD_VERBOSE) console.log(JSON.stringify(r, null, 2));
+    const journalCalls = log.api.filter((a) => a.table === 'sys_journal_field').length;
+    const testLogins = log.logins.filter((l) => l.env === 'test').length;
+    const ok = (name, cond, detail) => ({ name, ok: !!cond, detail });
+    const checks = [
+      ok('wrong master password rejected', /Invalid master password/.test(r.wrongPassword), r.wrongPassword),
+      ok('unlock works and starts a sync', r.unlock === true),
+      ok('sync: 2 jobs, no error', r.sync && !r.sync.error && r.sync.jobs.length === 2, r.sync),
+      ok('sync: variables, notes, attachments matched to the right job', r.sync && r.sync.jobs[0].vars === 2 && r.sync.jobs[0].notes === 1 && r.sync.jobs[0].atts[0] === 'requirements_v3.docx' && r.sync.jobs[1].notes === 1 && r.sync.jobs[1].atts.length === 0, r.sync),
+      ok('sync details batched (1 journal query per sync)', journalCalls <= 2, `${journalCalls} journal queries over 2 syncs`),
+      ok('sync uses PROD creds only', log.api.filter((a) => ['sc_task', 'incident'].includes(a.table)).every((a) => a.user === 'stephen:prodpass')),
+      ok('DEV auto-login', typeof r.devLogin === 'string' && r.devLogin.endsWith('/dev/home'), r.devLogin),
+      ok('DEV login used DEV creds', log.logins.some((l) => l.env === 'dev' && l.password === 'devpass')),
+      ok('navigation to another site is blocked and sent to the browser', r.navLock && r.navLock.stayed && r.navLock.external, r.navLock),
+      ok('failed login pauses auto-login after one attempt', r.loginFailurePauses && r.loginFailurePauses.paused && testLogins === 1, `${testLogins} attempts`),
+      ok('PROD save guard installed', r.prodGuard === true),
+      ok('401 pauses REST for that env (no repeat hits)', r.authGuard && /401/.test(r.authGuard.first) && /paused/.test(r.authGuard.second) && r.authGuard.blocked && log.unauthorised === 2, { ...r.authGuard, hits: log.unauthorised }), // 1 from this check + 1 deliberate retry by the self-test later
+      ok('tabs: group, pin first, reorder, close, reopen', r.tabs && r.tabs.grouped === 2 && r.tabs.order === 'acb' && r.tabs.afterReopen === r.tabs.afterClose + 1 && r.tabs.pinnedFirst, r.tabs),
+      ok('address bar: table.list, ticket number, sys_id', r.address && r.address.list && r.address.num && r.address.sys, r.address),
+      ok('bookmarks: added once, edited, every-env', JSON.stringify(r.bookmarks) === '["My scripts|*|Dev|true"]', r.bookmarks),
+      ok('history recorded', r.history === true),
+      ok('open this page in another env', !!r.openIn),
+      ok('tabs saved for next start', r.session && r.session.tabs >= 4 && r.session.groups === 1, r.session),
+      ok('idle tabs unload and reopen', r.unloadIdle && r.unloadIdle.unloaded >= 1 && r.unloadIdle.reloaded, r.unloadIdle),
+      ok('code search: index API, then scan fallback', r.codeSearch && r.codeSearch.apiMethod === 'api' && r.codeSearch.apiHits === 1 && r.codeSearch.scanMethod === 'scan' && r.codeSearch.scanHits.includes('Script include:AllowanceUtils:3'), r.codeSearch),
+      ok('Claude test-steps pasted, redacted', r.analyse && r.analyse.res === 'pasted' && /Task: draft test steps/.test(r.analyse.text) && /SCTASK0104821/.test(r.analyse.text) && !/Jane|Citizen|example\.gov|0412/.test(r.analyse.text), r.analyse),
+      ok('Claude: never pastes into a different site', r.claudeWrongHost === 'copied', r.claudeWrongHost),
+      ok('Outlook web notification → app alert + sound + badge', r.notifications && r.notifications.outlook && r.notifications.outlook.silent === true && r.notifications.sound && r.notifications.badge === 3, r.notifications),
+      ok('notification click target opens panel', r.notificationClick === true),
+      ok('Teams panel: docked right with badge', r.teamsPanel && r.teamsPanel.open && r.teamsPanel.app === 'teams' && r.teamsPanel.rightEdge && r.teamsPanel.badge === 3, r.teamsPanel),
+      ok('panel resize and dock left', r.panelResizeSide && r.panelResizeSide.width === 700 && r.panelResizeSide.leftX === 200, r.panelResizeSide),
+      ok('mute suppresses alerts; unmute restores', r.mute && r.mute.suppressed && r.mute.afterUnmute, r.mute),
+      ok('to-dos: add, link, reorder, edit', r.todos && r.todos[0] === 'Book annual leave|' && r.todos[1].endsWith('|SCTASK0104821'), r.todos),
+      ok('focus limit enforced', r.focus && r.focus.focus === 3 && r.focus.fourth === 'blocked', r.focus),
+      ok('timer: switching jobs stops the old one', JSON.stringify(r.timer) === '["SCTASK0104821:stopped","INC0231455:running"]', r.timer),
+      ok('job note saved', r.note === 'SCTASK0104821'),
+      ok('standup / wrap / week texts', r.texts && /Today: .*SCTASK0104821/.test(r.texts.standup) && /Carried to tomorrow: .*annual leave/.test(r.texts.wrap) && /SCTASK0104821\t/.test(r.texts.week), r.texts),
+      ok('closed job: logged, to-do done, timer stopped, unfocused', r.closedJob && r.closedJob.closed.includes('INC0231455') && r.closedJob.todo === true && r.closedJob.timerStopped && r.closedJob.focusDropped, r.closedJob),
+      ok('what I changed: Default first', JSON.stringify(r.changes) === '["Default:true:1","STRY0042 Allowance:false:1"]', r.changes),
+      ok('log tail: rows, then no duplicates', r.logs && JSON.stringify(r.logs.first) === '["Information","Error"]' && r.logs.next === 0, r.logs),
+      ok('slow transactions', JSON.stringify(r.slow) === '[6400]', r.slow),
+      ok('pre-flight: only the later change is a collision', r.preflight && r.preflight.count === 1 && JSON.stringify(r.preflight.collisions) === '["alex"]' && r.preflight.inDefault === 1, r.preflight),
+      ok('REST: PROD GET ok, POST blocked', r.rest && r.rest.status === 200 && r.rest.pretty && /GET requests only/.test(r.rest.post), r.rest),
+      ok('accessibility check runs', Array.isArray(r.a11y) && r.a11y.includes('html-has-lang'), r.a11y),
+      ok('ATF: completes with counts; PROD blocked', r.atf && r.atf.done && r.atf.done.passed === 7 && r.atf.done.failed === 1 && r.atf.prodBlocked, r.atf),
+      ok('compare: script differs DEV vs PROD', JSON.stringify(r.compare) === '["script"]', r.compare),
+      ok('snippets edit in place, releases, clones', r.snippetsReleasesClones && JSON.stringify(r.snippetsReleasesClones.snippets) === '["GlideAjax call"]' && r.snippetsReleasesClones.releases === 1, r.snippetsReleasesClones),
+      ok('palette recognises a ticket number', Array.isArray(r.palette) && r.palette[0] === 'INC0231455 in My work' || (Array.isArray(r.palette) && r.palette.some((l) => /^INC0231455 in /.test(l))), r.palette),
+      ok('settings: saved, validated, clamped, shortcuts checked', r.settings && r.settings.theme === 'light' && r.settings.bad && r.settings.clamped === 60 && r.settings.palette === 'Ctrl+Shift+P' && r.settings.badShortcut && r.settings.saved, r.settings),
+      ok('environment editor validates', typeof r.envValidation === 'string' && /name must be/.test(r.envValidation), r.envValidation),
+      ok('self-test: DEV and PROD pass, TEST fails login', Array.isArray(r.selftest) && r.selftest.includes('DEV:0') && r.selftest.includes('PROD:0') && r.selftest.some((x) => /^TEST:[1-9]/.test(x)), r.selftest),
+      ok('backup round-trip merges without duplicates', r.backup && r.backup.after === r.backup.before && r.backup.added >= 1 && r.backup.again === 0, r.backup),
+      ok('lock clears the vault session', r.lock === false),
+      ok('no uncaught errors in the app', !/Uncaught|UnhandledPromiseRejection|TypeError|ReferenceError/.test(stderr), (stderr.match(/.*(Uncaught|UnhandledPromiseRejection|TypeError|ReferenceError).*/g) || []).slice(0, 5)),
+      ok('app exited cleanly', status === 0, status),
+    ];
+    let failed = 0;
+    for (const c of checks) {
+      console.log(`${c.ok ? 'PASS' : 'FAIL'}  ${c.name}`);
+      if (!c.ok) { failed++; console.log('      ' + JSON.stringify(c.detail)); }
+    }
+    console.log(`\n${checks.length - failed}/${checks.length} passed · screenshots: ${out}`);
+    process.exit(failed ? 1 : 0);
+  });
+});

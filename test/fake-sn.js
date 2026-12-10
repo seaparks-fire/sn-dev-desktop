@@ -1,0 +1,146 @@
+// A small fake ServiceNow (and fake Outlook/Teams/Claude pages) for the end-to-end test.
+// Pages: /<env>/login.do, /prod (a form with gsftSubmit), /claude, /outlook, /teams. API: /api/now/table/*, /api/sn_codesearch, /api/sn_cicd.
+const http = require('http');
+const { URL } = require('url');
+
+const USERS = { 'stephen:devpass': 'stephen', 'stephen:prodpass': 'stephen' };
+const v = (value, display) => ({ value, display_value: display ?? value });
+const utc = (msFromNow = 0) => new Date(Date.now() + msFromNow).toISOString().slice(0, 19).replace('T', ' ');
+
+const TASK = {
+  sys_id: v('t1'), number: v('SCTASK0104821'), short_description: v('Add cost centre lookup to allowance form'),
+  description: v('Requester Jane Citizen (jane.citizen@example.gov.au, 0412 345 678) wants the cost centre defaulted.'),
+  state: v('2', 'Work in Progress'), priority: v('2', '2 - High'), due_date: v('2026-12-12 17:00:00'),
+  sys_updated_on: v('2026-12-10 09:00:00'), sys_updated_by: v('analyst'), request_item: v('r1', 'RITM0098812'),
+  'request_item.number': v('RITM0098812'), 'request_item.cat_item': v('c1', 'Allowance request'),
+  'request_item.requested_for': v('u1', 'Jane Citizen'), opened_by: v('u2', 'Sam Analyst'),
+};
+const INCIDENT = () => ({
+  sys_id: v('i1'), number: v('INC0231455'), short_description: v('Catalog item not visible to contractors'),
+  description: v(''), state: v('2', 'In Progress'), priority: v('2', '2 - High'), due_date: v(utc(2 * 3600e3)),
+  sys_updated_on: v('2026-12-10 08:00:00'), sys_updated_by: v('servicedesk'), caller_id: v('u3', 'Pat Caller'),
+  category: v('software', 'Software'), cmdb_ci: v('ci1', 'Service Portal'), impact: v('2', '2 - Medium'), urgency: v('2', '2 - Medium'),
+});
+const QUEUE = [{
+  sys_id: v('q1'), number: v('SCTASK0200001'), short_description: v('Unassigned: update footer links'), description: v(''),
+  state: v('1', 'Open'), priority: v('4', '4 - Low'), due_date: v(''), sys_updated_on: v('2026-12-10 07:00:00'), sys_updated_by: v('x'),
+  assignment_group: v('g1', 'ServiceNow Dev'),
+}];
+
+function table(name, q, auth, log) {
+  const prod = auth === 'stephen:prodpass';
+  const x = (nm, type, target, set, by, at) => ({ name: v(nm), type: v(type), target_name: v(target), action: v('INSERT_OR_UPDATE'), update_set: v(set, set), sys_updated_by: v(by), sys_updated_on: v(at) });
+  switch (name) {
+    case 'sc_task': return q.includes('assigned_toISEMPTY') ? QUEUE : [TASK];
+    case 'incident': return q.includes('assigned_toISEMPTY') || log.dropIncident ? [] : [INCIDENT()];
+    case 'sc_item_option_mtom': return [
+      { request_item: v('r1'), 'sc_item_option.item_option_new.question_text': v('Cost centre'), 'sc_item_option.value': v('From HR profile') },
+      { request_item: v('r1'), 'sc_item_option.item_option_new.question_text': v('Editable by'), 'sc_item_option.value': v('HR team only') },
+    ];
+    case 'sys_journal_field': return [
+      { element_id: v('t1'), element: v('work_notes'), value: v('Sam Analyst says: must not be free text.'), sys_created_on: v('2026-12-09 10:00:00'), sys_created_by: v('Sam Analyst') },
+      { element_id: v('i1'), element: v('comments'), value: v('Contractors see an empty page.'), sys_created_on: v('2026-12-10 07:00:00'), sys_created_by: v('Pat Caller') },
+    ];
+    case 'sys_attachment': return [{ table_sys_id: v('t1'), file_name: v('requirements_v3.docx') }];
+    case 'sys_update_set': return [{ sys_id: v('us1'), name: v('STRY0042 Allowance'), application: v('global', 'Global'), sys_updated_on: v('2026-12-09 00:00:00') }];
+    case 'sys_update_xml':
+      if (q.startsWith('sys_updated_by=')) return [x('sys_script_include_si1', 'Script Include', 'AllowanceUtils', 'STRY0042 Allowance', 'stephen', '2026-12-10 01:00:00'), x('sys_script_br1', 'Business Rule', 'Set cost centre', 'Default', 'stephen', '2026-12-10 02:00:00')];
+      if (q.startsWith('update_set=us1')) return [x('sys_script_include_si1', 'Script Include', 'AllowanceUtils', 'STRY0042 Allowance', 'stephen', '2026-12-08 01:00:00')];
+      // One change after mine (a collision) and one before (not a collision).
+      if (q.startsWith('nameIN')) return [x('sys_script_include_si1', 'Script Include', 'AllowanceUtils', 'STRY0050 Other', 'alex', '2026-12-09 03:00:00'), x('sys_script_include_si1', 'Script Include', 'AllowanceUtils', 'STRY0001 Old', 'kim', '2026-12-01 03:00:00')];
+      if (q.startsWith('update_set.name=Default')) return [x('sys_script_br1', 'Business Rule', 'Set cost centre', 'Default', 'stephen', '2026-12-10 02:00:00')];
+      return [];
+    case 'syslog': return [
+      { sys_id: v('l1'), level: v('0', 'Information'), source: v('AllowanceUtils'), message: v('getCostCentre called for u1'), sys_created_on: v(utc()) },
+      { sys_id: v('l2'), level: v('2', 'Error'), source: v('Set cost centre'), message: v('Cost centre missing on profile'), sys_created_on: v(utc()) },
+    ];
+    case 'syslog_transaction': return [{ url: v('/sc_task.do?sys_id=t1'), response_time: v('6400'), sql_time: v('5100'), sql_count: v('412'), business_rule_time: v('900'), type: v('form'), sys_created_on: v(utc(-3600e3)) }];
+    case 'sys_script_include':
+      if (q.startsWith('name=')) {
+        return [{ sys_id: v('si1'), sys_updated_on: v('2026-12-09 00:00:00'), sys_updated_by: v(prod ? 'alex' : 'stephen'), api_name: v('global.AllowanceUtils'), client_callable: v('false'), active: v('true'),
+          script: v(prod ? 'var AllowanceUtils = Class.create();\nreturn "";' : 'var AllowanceUtils = Class.create();\nreturn gs.getUser().getCostCentre();\n// new line') }];
+      }
+      return [{ sys_id: v('si1'), name: v('AllowanceUtils'), script: v('var AllowanceUtils = Class.create();\nAllowanceUtils.prototype = {\n  getCostCentre: function(userId) {\n    return "";\n  }\n};') }];
+    case 'sys_script': return [{ sys_id: v('br1'), name: v('Set cost centre'), script: v('current.u_cc = new AllowanceUtils().getCostCentre(current.requested_for);') }];
+    case 'sys_metadata': return q === 'sys_id=0123456789abcdef0123456789abcdef' ? [{ sys_class_name: v('sys_script_include'), sys_name: v('AllowanceUtils') }] : [];
+    case 'sys_user': return q.startsWith('user_name=') ? [{ sys_id: v('me1'), name: v('Stephen Dev') }] : [];
+    case 'sys_user_has_role': return [{ 'role.name': v('admin') }];
+    default: return [];
+  }
+}
+
+const page = (title, body, script = '') => `<!doctype html><html><head><title>${title}</title></head><body style="font:16px sans-serif;padding:32px">${body}<script>${script}</script></body></html>`;
+
+function start(cb) {
+  const log = { logins: [], api: [], unauthorised: 0, atfPolls: 0 };
+  const server = http.createServer((req, res) => {
+    const url = new URL(req.url, 'http://x');
+    const send = (code, type, body, headers = {}) => { res.writeHead(code, { 'content-type': type, ...headers }); res.end(body); };
+    const auth = Buffer.from((req.headers.authorization || '').replace('Basic ', ''), 'base64').toString();
+
+    if (url.pathname.startsWith('/api/')) {
+      if (!USERS[auth]) { log.unauthorised++; return send(401, 'application/json', '{"error":"no"}'); }
+      if (url.pathname === '/api/sn_codesearch/code_search/search') {
+        if (log.noCodeSearchApi) return send(404, 'application/json', '{}');
+        return send(200, 'application/json', JSON.stringify({ result: [{ recordType: 'sys_script_include', tableLabel: 'Script Include', hits: [{ name: 'AllowanceUtils', sysId: 'si1', matches: [{ field: 'script', lineMatches: [{ line: 3, context: '  getCostCentre: function(userId) {' }] }] }] }] }));
+      }
+      if (url.pathname.startsWith('/api/sn_cicd/')) {
+        if (req.method === 'POST' && url.pathname === '/api/sn_cicd/testsuite/run') { log.atfPolls = 0; return send(200, 'application/json', JSON.stringify({ result: { links: { progress: { id: 'p1' } } } })); }
+        if (url.pathname === '/api/sn_cicd/progress/p1') {
+          const done = ++log.atfPolls >= 2;
+          return send(200, 'application/json', JSON.stringify({ result: done ? { status: '2', status_label: 'Successful', percent_complete: 100, links: { results: { id: 'res1' } } } : { status: '1', status_label: 'Running', percent_complete: 50 } }));
+        }
+        if (url.pathname === '/api/sn_cicd/testsuite/results/res1') return send(200, 'application/json', JSON.stringify({ result: { rolledup_test_success_count: 7, rolledup_test_failure_count: 1, rolledup_test_error_count: 0, rolledup_test_skip_count: 2 } }));
+        return send(404, 'application/json', '{}');
+      }
+      if (url.pathname.startsWith('/api/now/table/')) {
+        const name = url.pathname.split('/').pop();
+        const q = url.searchParams.get('sysparm_query') || '';
+        log.api.push({ table: name, user: auth, query: q });
+        let rows = table(name, q, auth, log);
+        const like = !q.startsWith('name=') && q.match(/LIKE([^^]+)/);
+        if (like && name !== 'syslog') rows = rows.filter((r) => Object.values(r).some((f) => String(f.value).includes(like[1])));
+        return send(200, 'application/json', JSON.stringify({ result: rows }));
+      }
+      return send(404, 'application/json', '{}');
+    }
+
+    if (url.pathname === '/test-drop-incident') { log.dropIncident = true; return send(200, 'text/plain', 'ok'); }
+    if (url.pathname === '/test-no-codesearch') { log.noCodeSearchApi = true; return send(200, 'text/plain', 'ok'); }
+    if (url.pathname === '/claude') return send(200, 'text/html', page('Claude', '<div contenteditable="true" id="composer" style="border:1px solid #999;min-height:80px;padding:8px"></div>'));
+    if (url.pathname === '/claude-redirect') return send(302, 'text/plain', '', { location: url.searchParams.get('to') });
+    if (url.pathname === '/outlook' || url.pathname === '/teams') {
+      const app = url.pathname.slice(1);
+      return send(200, 'text/html', page(app, `Fake ${app}`, `
+        setTimeout(() => {
+          document.title = '(3) ${app}';
+          window.lastNote = new Notification('${app === 'teams' ? 'Sam Analyst' : 'New email from Sam'}', { body: '${app === 'teams' ? 'Can you look at the allowance form?' : 'RE: allowance form'}' });
+          window.lastNote.onclick = () => { window.clicked = true; };
+        }, 300);`));
+    }
+    if (url.pathname === '/prod' || url.pathname === '/prod/') {
+      return send(200, 'text/html', page('PROD form', '<button id="sysverb_update" onclick="gsftSubmit(this, null, \'sysverb_update\')">Update</button>', "window.gsftSubmit = function(c, f, a){ window.lastSubmit = a; return true; };"));
+    }
+    const [, env, rest] = url.pathname.match(/^\/(\w+)(\/.*)?$/) || [];
+    if (!env) return send(404, 'text/plain', 'not found');
+    if (!rest || rest === '/') return send(302, 'text/plain', '', { location: `/${env}/login.do` });
+    if (rest === '/login.do') {
+      return send(200, 'text/html', page(`${env} login`, `<form method="post" action="/${env}/login-submit"><input id="user_name" name="user_name"><input id="user_password" name="user_password" type="password"><button id="sysverb_login" type="submit">Log in</button></form>`));
+    }
+    if (rest === '/login-submit' && req.method === 'POST') {
+      let body = '';
+      req.on('data', (d) => (body += d));
+      req.on('end', () => {
+        const p = new URLSearchParams(body);
+        log.logins.push({ env, user: p.get('user_name'), password: p.get('user_password') });
+        const ok = USERS[`${p.get('user_name')}:${p.get('user_password')}`];
+        send(302, 'text/plain', '', { location: ok ? `/${env}/home` : `/${env}/login.do` });
+      });
+      return;
+    }
+    return send(200, 'text/html', page(`${env} ${rest} | ServiceNow`, `Fake ServiceNow ${env}${rest}<p><a id="ext" href="http://localhost:${server.address().port}/evil/login.do">elsewhere</a></p>`));
+  });
+  server.listen(0, '127.0.0.1', () => cb(server, `http://127.0.0.1:${server.address().port}`, log));
+}
+
+module.exports = { start };

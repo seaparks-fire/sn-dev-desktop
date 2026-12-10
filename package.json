@@ -1,0 +1,54 @@
+{
+  "name": "sn-dev-desktop",
+  "version": "0.1.0",
+  "description": "Personal ServiceNow dev desktop",
+  "main": "dist/main.js",
+  "scripts": {
+    "build": "tsc && node -e \"require('fs').cpSync('src/renderer','dist/renderer',{recursive:true})\"",
+    "start": "npm run build && electron .",
+    "smoke": "npm run build && node test/smoke.js",
+    "test": "npm run build && node --test test/unit.test.js && node test/smoke.js",
+    "dist": "npm run build && electron-builder --win nsis --publish never"
+  },
+  "devDependencies": {
+    "electron": "^45.7.0",
+    "electron-builder": "^26.18.0",
+    "typescript": "^7.0.2"
+  },
+  "private": true,
+  "dependencies": {
+    "axe-core": "^4.14.1",
+    "electron-updater": "^6.8.11"
+  },
+  "build": {
+    "appId": "au.personal.sn-dev-desktop",
+    "productName": "SN Dev Desktop",
+    "files": [
+      "dist/**/*",
+      "!dist/smoke-hook.js",
+      "config.example.json",
+      "package.json"
+    ],
+    "win": {
+      "target": "nsis",
+      "icon": "build/icon.ico"
+    },
+    "nsis": {
+      "oneClick": false,
+      "perMachine": false,
+      "allowToChangeInstallationDirectory": true
+    },
+    "directories": {
+      "output": "release"
+    },
+    "publish": [
+      {
+        "provider": "github",
+        "owner": "seaparks-fire",
+        "repo": "sn-dev-desktop",
+        "private": true,
+        "releaseType": "release"
+      }
+    ]
+  }
+}

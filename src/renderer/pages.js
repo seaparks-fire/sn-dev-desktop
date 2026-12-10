@@ -1,0 +1,286 @@
+// Today, My work, Notes and Code search pages.
+'use strict';
+
+function dueStatus(j, now = new Date()) {
+  const d = snDate(j.due);
+  if (!d || isNaN(d)) return null;
+  if (d < now) return 'overdue';
+  if (dayKey(d) === dayKey(now)) return 'today';
+  if (d - now < S.cfg.dueSoonHours * 3600e3) return 'soon';
+  return null;
+}
+const DUE_LABEL = { overdue: 'Overdue', today: 'Due today', soon: 'Due soon' };
+const prioClass = (p) => 'pill p' + (String(p).match(/^\d/) || [''])[0];
+const allJobs = () => [...S.jobs, ...S.queue];
+const running = () => S.store.time.find((e) => !e.end);
+const isFocus = (key) => S.store.focus.includes(key);
+const star = (key, label) => h('button', {
+  class: 'star', 'aria-pressed': String(isFocus(key)), 'aria-label': `${isFocus(key) ? 'Remove from' : 'Add to'} focus: ${label}`,
+  title: `Focus (max ${S.cfg.focusLimit})`, onclick: () => act(() => api.call('focus:toggle', key)),
+}, isFocus(key) ? '★' : '☆');
+const goJob = (sysId) => { UI.selectedJob = sysId; UI.workFilter = 'all'; api.call('show', 'work'); };
+function copyBox(text) {
+  return h('div', { class: 'card' }, h('pre', { class: 'note', style: 'margin:0;font:inherit' }, text), h('div', {}, h('button', { onclick: () => api.call('copy', text) }, 'Copy')));
+}
+function totalsBy(time, from, now) {
+  const by = new Map();
+  for (const e of time) {
+    const ms = Math.min(e.end ? new Date(e.end) : now, now) - Math.max(new Date(e.start), from);
+    if (ms > 0) by.set(e.jobNumber, (by.get(e.jobNumber) || 0) + ms);
+  }
+  return [...by].map(([jobNumber, ms]) => ({ jobNumber, ms })).sort((a, b) => b.ms - a.ms);
+}
+
+// ---------- Today ----------
+
+function greeting(now) {
+  const hr = now.getHours();
+  return hr < 12 ? 'Good morning' : hr < 17 ? 'Good afternoon' : 'Good evening';
+}
+
+/** One glance at the start of the day: what's urgent, what's waiting, and the one thing to do first. */
+function briefing(now) {
+  const overdue = S.jobs.filter((j) => dueStatus(j, now) === 'overdue');
+  const today = S.jobs.filter((j) => dueStatus(j, now) === 'today');
+  const p1 = S.jobs.filter((j) => /^[12]\b/.test(j.priority));
+  const open = S.store.todos.filter((t) => !t.done);
+  const facts = [
+    overdue.length && h('span', { class: 'pill p2' }, `${overdue.length} overdue`),
+    today.length && h('span', { class: 'pill p3' }, `${today.length} due today`),
+    p1.length && h('span', { class: 'pill' }, `${plural(p1.length, 'high-priority job')}`),
+    h('span', { class: 'pill' }, plural(S.jobs.length, 'job')),
+    open.length && h('span', { class: 'pill' }, plural(open.length, 'to-do')),
+    S.cfg.showBadges && S.unread.outlook && h('span', { class: 'pill' }, plural(S.unread.outlook, 'unread email')),
+    S.cfg.showBadges && S.unread.teams && h('span', { class: 'pill' }, plural(S.unread.teams, 'unread chat')),
+    S.queue.length && h('span', { class: 'pill' }, `${S.queue.length} unassigned in your groups`),
+  ].filter(Boolean);
+  // Suggest exactly one next step, so there's no deciding to do.
+  const firstFocus = S.store.focus[0];
+  const next = overdue[0] || today[0] || (firstFocus && firstFocus.startsWith('job:') && S.jobs.find((j) => j.sysId === firstFocus.slice(4))) || p1[0];
+  const nextTodo = !next && open[0];
+  return h('div', { class: 'card hero' },
+    h('div', { class: 'hero-top' }, h('h2', {}, `${greeting(now)}${S.cfg.userName ? ', ' + S.cfg.userName : ''}`),
+      h('span', { class: 'muted' }, now.toLocaleDateString('en-AU', { weekday: 'long', day: 'numeric', month: 'long' }), ' · synced ', S.syncing ? 'now…' : ago(S.lastSync))),
+    !S.bw.unlocked ? h('div', { class: 'toolbar', style: 'margin:0' }, h('span', {}, 'Unlock Bitwarden to log in and sync your jobs.'), h('button', { class: 'primary', onclick: openUnlock }, 'Unlock')) : null,
+    h('div', { class: 'toolbar', style: 'margin:0' }, ...facts),
+    next ? h('div', { class: 'nextup' }, h('span', { class: 'section-label' }, 'Start with'), ' ',
+      h('button', { class: 'link', onclick: () => goJob(next.sysId) }, next.number), ' ', next.shortDescription, ' ',
+      running() && running().jobSysId === next.sysId ? null : h('button', { onclick: () => act(() => api.call('timer:start', next.sysId)) }, '▶ Start timer'))
+      : nextTodo ? h('div', { class: 'nextup' }, h('span', { class: 'section-label' }, 'Start with'), ' ', nextTodo.text)
+        : S.jobs.length ? null : h('div', { class: 'muted' }, 'Nothing urgent. Good time for focused dev work.'));
+}
+
+function cloneWarnings() {
+  const today0 = new Date(dayKey(new Date()));
+  const soon = Object.entries(S.store.clones).filter(([, c]) => c.next && (new Date(c.next) - new Date()) / 864e5 <= 14 && new Date(c.next) >= today0);
+  if (!soon.length) return null;
+  return h('div', { class: 'card warn' }, h('div', { class: 'section-label' }, 'Upcoming clones'),
+    ...soon.map(([env, c]) => h('div', {}, h('strong', {}, env), ` is cloned over on ${new Date(c.next).toLocaleDateString('en-AU')}. Export or finish your in-progress update sets first. `,
+      h('button', { class: 'link plain', onclick: () => { TOOLS_UI.tool = 'preflight'; TOOLS_UI.env = env; api.call('show', 'tools'); } }, 'See my update sets'))));
+}
+
+let dragTodo = null;
+PAGES.today = function () {
+  const now = new Date();
+  const todos = S.store.todos.filter((t) => !t.done);
+  const doneToday = S.store.todos.filter((t) => t.done && t.doneAt && dayKey(new Date(t.doneAt)) === dayKey(now));
+  const due = S.jobs.filter((j) => dueStatus(j, now)).sort((a, b) => snDate(a.due) - snDate(b.due));
+
+  const focusItems = S.store.focus.map((key) => {
+    if (key.startsWith('job:')) {
+      const j = allJobs().find((x) => x.sysId === key.slice(4));
+      return j && h('li', {}, star(key, j.number), ' ', h('button', { class: 'link', onclick: () => goJob(j.sysId) }, j.number), ' ', j.shortDescription);
+    }
+    const t = S.store.todos.find((x) => x.id === key.slice(5));
+    return t && h('li', {}, star(key, t.text), ' ', t.text);
+  }).filter(Boolean);
+
+  const addForm = h('form', { class: 'toolbar', onsubmit: async (e) => {
+    e.preventDefault();
+    const [i, sel] = [e.target.querySelector('input'), e.target.querySelector('select')];
+    if (!i.value.trim()) return;
+    await act(() => api.call('todo:add', i.value, sel.value || undefined));
+    i.value = '';
+    render(true);
+    $('todoinput').focus();
+  } }, h('input', { id: 'todoinput', placeholder: `Add a to-do (${S.cfg.quickAddShortcut} from anywhere)`, 'aria-label': 'New to-do', style: 'flex:1 1 240px' }),
+  h('select', { 'aria-label': 'Link to a job' }, h('option', { value: '' }, 'No job'), ...S.jobs.map((j) => h('option', { value: j.sysId }, `${j.number} · ${j.shortDescription.slice(0, 40)}`))),
+  h('button', { class: 'primary' }, 'Add'));
+
+  const todoRow = (t) => h('li', {
+    class: 'todo', draggable: t.done ? null : 'true',
+    ondragstart: () => { dragTodo = t.id; }, ondragover: (e) => e.preventDefault(),
+    ondrop: (e) => { e.preventDefault(); if (dragTodo && dragTodo !== t.id) api.call('todo:move', dragTodo, t.id); dragTodo = null; },
+  },
+  t.done ? null : h('span', { class: 'grip', 'aria-hidden': 'true', title: 'Drag to reorder' }, '⋮⋮'),
+  h('input', { type: 'checkbox', checked: t.done, 'aria-label': `Done: ${t.text}`, onchange: () => act(() => api.call('todo:toggle', t.id)) }),
+  h('span', { class: t.done ? 'muted strike' : '', style: 'flex:1', title: 'Double-click to edit', ondblclick: async () => {
+    if (t.done) return;
+    const r = await askForm('Edit to-do', [{ name: 'text', label: 'To-do', value: t.text }]);
+    if (r) act(() => api.call('todo:edit', t.id, r.text));
+  } }, t.text, t.jobNumber ? h('button', { class: 'pill linkpill', onclick: () => goJob(t.jobSysId) }, t.jobNumber) : null),
+  t.done ? null : star('todo:' + t.id, t.text),
+  h('button', { class: 'icon', 'aria-label': `Delete ${t.text}`, onclick: () => act(() => api.call('todo:delete', t.id)) }, '✕'));
+
+  const r = running();
+  const todayTotals = totalsBy(S.store.time, new Date(now.getFullYear(), now.getMonth(), now.getDate()), now);
+  const loggedToday = todayTotals.reduce((a, b) => a + b.ms, 0);
+  const textBtn = (kind, label) => h('button', { onclick: async () => { UI.todayText = { title: label, text: await api.call('text', kind) }; render(true); } }, label);
+
+  return [
+    briefing(now),
+    h('div', { class: 'split' },
+      h('div', { class: 'list col' },
+        cloneWarnings(),
+        h('div', { class: 'card' }, h('div', { class: 'section-label' }, `Focus (${S.store.focus.length}/${S.cfg.focusLimit})`),
+          focusItems.length ? h('ul', { class: 'plain' }, ...focusItems) : h('div', { class: 'muted' }, `Star up to ${S.cfg.focusLimit} jobs or to-dos to focus on today.`)),
+        h('div', { class: 'card' }, h('div', { class: 'section-label' }, 'Due and overdue'),
+          due.length ? h('ul', { class: 'plain' }, ...due.map((j) => h('li', {}, h('span', { class: 'pill p2' }, DUE_LABEL[dueStatus(j, now)]), ' ',
+            h('button', { class: 'link', onclick: () => goJob(j.sysId) }, j.number), ' ', j.shortDescription, ' ', h('span', { class: 'muted' }, fmtWhen(j.due)))))
+            : h('div', { class: 'muted' }, `Nothing due in the next ${S.cfg.dueSoonHours} hours.`)),
+        h('div', { class: 'card' }, h('div', { class: 'section-label' }, `To-dos (${todos.length})`), addForm,
+          h('ul', { class: 'plain' }, ...todos.map(todoRow)),
+          doneToday.length ? h('details', {}, h('summary', { class: 'muted' }, `Done today (${doneToday.length})`), h('ul', { class: 'plain' }, ...doneToday.map(todoRow))) : null,
+          S.store.todos.some((t) => t.done) ? h('div', {}, h('button', { onclick: () => act(() => api.call('todo:clearDone')) }, 'Clear finished to-dos')) : null)),
+      h('div', { class: 'detail col' },
+        h('div', { class: 'card' }, h('div', { class: 'section-label' }, 'Timer'),
+          r ? h('div', { class: 'toolbar', style: 'margin:0' }, h('button', { class: 'link', onclick: () => goJob(r.jobSysId) }, r.jobNumber), h('span', { 'data-start': r.start, class: 'big' }, fmtDur(Date.now() - new Date(r.start))), h('button', { onclick: () => act(() => api.call('timer:stop')) }, '■ Stop'))
+            : h('div', { class: 'muted' }, 'No timer running. Start one from a job.'),
+          h('div', { class: 'section-label' }, `Today · ${fmtDur(loggedToday)}`),
+          todayTotals.length ? h('dl', { class: 'kv' }, ...todayTotals.flatMap((t) => [h('dt', {}, t.jobNumber), h('dd', {}, fmtDur(t.ms))])) : h('div', { class: 'muted' }, 'Nothing logged yet.')),
+        h('div', { class: 'card' }, h('div', { class: 'section-label' }, 'Summaries'),
+          h('div', { class: 'toolbar', style: 'margin:0' }, textBtn('standup', 'Standup'), textBtn('wrap', 'End-of-day wrap'), textBtn('week', 'Week timesheet'))),
+        UI.todayText ? h('div', {}, h('div', { class: 'section-label', style: 'margin-bottom:8px' }, UI.todayText.title), copyBox(UI.todayText.text)) : null)),
+  ];
+};
+
+// ---------- My work ----------
+
+PAGES.work = function () {
+  const f = UI.workFilter;
+  const jobs = f === 'queue' ? S.queue : S.jobs.filter((j) => f === 'all' || j.table === f);
+  if (!jobs.some((j) => j.sysId === UI.selectedJob)) UI.selectedJob = jobs[0] && jobs[0].sysId;
+  const job = jobs.find((j) => j.sysId === UI.selectedJob);
+  const filters = [['all', `All (${S.jobs.length})`], ['sc_task', 'Catalog tasks'], ['incident', 'Incidents']];
+  if (S.cfg.showGroupQueue) filters.push(['queue', `Group queue (${S.queue.length})`]);
+
+  const toolbar = h('div', { class: 'toolbar' },
+    h('span', { class: 'muted' }, `From ${S.cfg.workEnv} · read-only · synced ${S.syncing ? 'now…' : ago(S.lastSync)}`),
+    S.syncError ? h('span', { class: 'error' }, S.syncError) : null,
+    f === 'queue' && S.queueError ? h('span', { class: 'error' }, 'Queue: ' + S.queueError) : null,
+    h('div', { style: 'flex:1' }),
+    ...filters.map(([id, l]) => h('button', { 'aria-pressed': String(f === id), class: f === id ? 'primary' : '', onclick: () => { UI.workFilter = id; render(true); } }, l)),
+    h('button', { onclick: () => act(() => api.call('work:sync')), disabled: S.syncing, title: S.cfg.shortcuts.sync }, S.syncing ? 'Syncing…' : 'Sync now'));
+
+  if (!jobs.length) {
+    const empty = f === 'queue' ? 'Nothing unassigned in your groups.' : S.bw.unlocked ? 'No active jobs assigned to you, or not synced yet.' : 'Unlock Bitwarden to sync your jobs.';
+    return [toolbar, h('p', { class: 'muted' }, empty), !S.bw.unlocked ? h('button', { class: 'primary', onclick: openUnlock }, 'Unlock Bitwarden') : null];
+  }
+
+  const table = h('table', { class: 'jobs' },
+    h('thead', {}, h('tr', {}, ...['', 'Number', 'Short description', 'State', 'Priority', 'Due'].map((t, i) => h('th', { scope: 'col', style: i === 0 ? 'width:36px' : null }, t)))),
+    h('tbody', {}, ...jobs.map((j) => {
+      const ds = dueStatus(j);
+      return h('tr', { class: j.sysId === UI.selectedJob ? 'sel' : '' },
+        h('td', {}, star('job:' + j.sysId, j.number)),
+        h('td', {}, h('button', { class: 'link', onclick: () => { UI.selectedJob = j.sysId; render(true); } }, j.number), S.store.notes[j.sysId] ? h('span', { class: 'muted', title: 'Has your notes' }, ' ✎') : null),
+        h('td', {}, j.shortDescription),
+        h('td', {}, j.state),
+        h('td', {}, h('span', { class: prioClass(j.priority) }, j.priority)),
+        h('td', {}, fmtWhen(j.due), ds ? h('div', {}, h('span', { class: 'pill p2' }, DUE_LABEL[ds])) : null));
+    })));
+
+  return [toolbar, h('div', { class: 'split' }, h('div', { class: 'list' }, table), job ? h('div', { class: 'detail' }, jobDetail(job)) : null)];
+};
+
+let noteTimer = null;
+function jobDetail(j) {
+  const r = running();
+  const ta = h('textarea', { rows: 5, 'aria-label': `Notes for ${j.number}`, placeholder: 'Decisions, sys_ids, test steps… (private, kept after the job closes)', oninput: () => {
+    clearTimeout(noteTimer);
+    const text = ta.value;
+    S.store.notes[j.sysId] = { ...(S.store.notes[j.sysId] || { number: j.number, title: j.shortDescription }), text, updated: new Date().toISOString() };
+    noteTimer = setTimeout(() => api.call('note:set', j.sysId, text), 500);
+  } });
+  ta.value = (S.store.notes[j.sysId] || {}).text || '';
+  return h('div', { class: 'card' },
+    h('div', {}, h('code', { class: 'num' }, j.number), ' ', h('span', { class: 'pill' }, j.table === 'sc_task' ? 'Catalog task' : 'Incident'), ' ', h('span', { class: prioClass(j.priority) }, j.priority), ' ', h('span', { class: 'muted' }, j.state)),
+    h('h2', {}, j.shortDescription),
+    j.parent ? h('div', { class: 'muted' }, j.parent) : null,
+    h('div', { class: 'toolbar', style: 'margin:0' },
+      h('button', { class: 'primary', onclick: () => act(() => api.call('work:open', j.sysId, S.cfg.workEnv)) }, `Open in ${S.cfg.workEnv}`),
+      r && r.jobSysId === j.sysId
+        ? h('button', { onclick: () => act(() => api.call('timer:stop')) }, '■ Stop ', h('span', { 'data-start': r.start }, fmtDur(Date.now() - new Date(r.start))))
+        : h('button', { onclick: () => act(() => api.call('timer:start', j.sysId)) }, '▶ Start timer')),
+    h('div', { class: 'toolbar', style: 'margin:0' },
+      h('button', { class: 'claude', onclick: () => act(() => api.call('work:analyse', j.sysId, 'analyse')) }, 'Analyse with Claude'),
+      h('button', { class: 'claude', onclick: () => act(() => api.call('work:analyse', j.sysId, 'tests')) }, 'Draft test steps'),
+      h('button', { class: 'claude', onclick: () => act(() => api.call('work:analyse', j.sysId, 'worknote')) }, 'Draft update')),
+    j.description ? h('div', { class: 'note' }, j.description) : null,
+    h('div', { class: 'section-label' }, j.table === 'sc_task' ? 'Requirements (catalog variables)' : 'Details'),
+    j.vars.length ? h('dl', { class: 'kv' }, ...j.vars.flatMap((v) => [h('dt', {}, v.label), h('dd', {}, v.value)])) : h('div', { class: 'muted' }, 'None'),
+    h('div', { class: 'section-label' }, 'Latest notes'),
+    j.notes.length ? j.notes.slice(0, 5).map((n) => h('div', { class: 'note' }, h('div', { class: 'muted' }, `${n.by} · ${n.on} · ${n.type === 'work_notes' ? 'work note' : 'comment'}`), n.text)) : h('div', { class: 'muted' }, 'None'),
+    j.notes.length > 5 ? h('details', {}, h('summary', { class: 'muted' }, `${j.notes.length - 5} older`), j.notes.slice(5).map((n) => h('div', { class: 'note' }, h('div', { class: 'muted' }, `${n.by} · ${n.on}`), n.text))) : null,
+    h('div', { class: 'muted' }, 'Attachments: ' + (j.attachments.join(', ') || 'none')),
+    h('div', { class: 'section-label' }, 'My notes'),
+    ta,
+    h('form', { class: 'toolbar', style: 'margin:0', onsubmit: async (e) => {
+      e.preventDefault();
+      const i = e.target.querySelector('input');
+      if (!i.value.trim()) return;
+      await act(() => api.call('todo:add', i.value, j.sysId));
+      i.value = '';
+      toast('To-do added to Today');
+    } }, h('input', { placeholder: `Add a to-do for ${j.number}`, 'aria-label': `New to-do for ${j.number}`, style: 'flex:1' }), h('button', {}, 'Add to-do')));
+}
+api.on('select-job', (sysId) => { UI.selectedJob = sysId; UI.workFilter = S && S.queue.some((j) => j.sysId === sysId) ? 'queue' : 'all'; render(true); });
+
+// ---------- Notes ----------
+
+PAGES.notes = function () {
+  const q = UI.notesQuery.toLowerCase();
+  const notes = Object.entries(S.store.notes)
+    .filter(([, n]) => !q || `${n.number} ${n.title} ${n.text}`.toLowerCase().includes(q))
+    .sort((a, b) => String(b[1].updated).localeCompare(String(a[1].updated)));
+  const input = h('input', { id: 'notesq', type: 'search', value: UI.notesQuery, placeholder: 'Search your job notes', 'aria-label': 'Search notes',
+    oninput: (e) => { UI.notesQuery = e.target.value; render(true); const n = $('notesq'); n.focus(); n.setSelectionRange(n.value.length, n.value.length); } });
+  return [h('div', { class: 'toolbar' }, h('div', { style: 'flex:1 1 320px;max-width:520px' }, input), h('span', { class: 'muted' }, plural(notes.length, 'note'))),
+    notes.length ? null : h('p', { class: 'muted' }, 'Notes you write on a job in My work show up here, and stay after the job closes.'),
+    h('div', { class: 'hits' }, ...notes.map(([sysId, n]) => {
+      const active = allJobs().some((j) => j.sysId === sysId);
+      return h('div', { class: 'hit' },
+        h('div', {}, active ? h('button', { class: 'link', onclick: () => goJob(sysId) }, n.number) : h('code', {}, n.number),
+          ' ', n.title, ' ', h('span', { class: 'muted' }, (active ? '' : 'closed · ') + 'updated ' + new Date(n.updated).toLocaleDateString('en-AU'))),
+        h('div', { class: 'note' }, n.text));
+    }))];
+};
+
+// ---------- Code search ----------
+
+PAGES.code = function () {
+  if (UI.codeInactive === null) UI.codeInactive = S.cfg.codeSearchIncludeInactive;
+  const input = h('input', { type: 'search', value: UI.codeTerm, placeholder: 'e.g. getCostCentre', 'aria-label': 'Search term', oninput: (e) => { UI.codeTerm = e.target.value; } });
+  const form = h('form', { class: 'toolbar', onsubmit: async (e) => {
+    e.preventDefault();
+    UI.codeTerm = input.value;
+    UI.codeResult = { loading: true };
+    render(true);
+    UI.codeResult = (await act(() => api.call('code:search', UI.codeTerm, UI.codeInactive))) || { hits: [], errors: [] };
+    render(true);
+  } }, h('div', { style: 'flex:1 1 320px' }, input), h('button', { class: 'primary' }, 'Search'),
+  h('label', { class: 'check' }, h('input', { type: 'checkbox', checked: UI.codeInactive, onchange: (e) => { UI.codeInactive = e.target.checked; } }), 'Include inactive'),
+  h('span', { class: 'muted' }, `on ${S.cfg.codeSearchEnv}`));
+  const out = [form];
+  const r = UI.codeResult;
+  if (r && r.loading) out.push(h('p', { class: 'muted' }, 'Searching…'));
+  else if (r) {
+    out.push(h('p', { class: 'muted' }, `${plural(r.hits.length, 'matching line')} · ${r.method === 'api' ? "ServiceNow's code search index" : 'table scan of script fields'}`));
+    for (const e of r.errors) out.push(h('p', { class: 'error' }, e));
+    out.push(h('div', { class: 'hits' }, ...r.hits.map((hit) => h('div', { class: 'hit' },
+      h('div', {}, h('button', { class: 'link plain', style: 'font-weight:600', onclick: () => api.call('code:open', hit) }, hit.name || hit.sysId),
+        ' ', h('span', { class: 'muted' }, `${hit.label} · ${hit.field} · line ${hit.line}`)),
+      h('code', {}, hit.text)))));
+  } else out.push(h('p', { class: 'muted' }, 'Searches script includes, business rules, client scripts, UI actions and policies, widgets and scripted REST.'));
+  return out;
+};

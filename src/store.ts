@@ -1,0 +1,70 @@
+// Local, personal data (to-dos, notes, time, snippets…). One JSON file in the user-data folder. No Electron imports.
+import fs from 'fs';
+
+export interface Todo { id: string; text: string; jobSysId?: string; jobNumber?: string; done: boolean; created: string; doneAt?: string }
+export interface TimeEntry { jobSysId: string; jobNumber: string; start: string; end?: string }
+export interface JobNote { number: string; title: string; text: string; updated: string }
+export interface ClosedJob { sysId: string; number: string; title: string; at: string }
+export interface Snippet { id: string; name: string; code: string }
+export interface SavedRequest { id: string; name: string; env: string; method: string; path: string; body: string }
+export interface Release { id: string; updateSet: string; envs: Record<string, boolean>; checks: Record<string, boolean>; created: string }
+
+export interface Bookmark { id: string; title: string; path: string; env: string; folder: string } // env '*' = every env
+export interface HistoryItem { env: string; url: string; title: string; at: string }
+export interface TabGroup { id: string; env: string; name: string; color: string; collapsed: boolean }
+export interface SavedTab { id: string; env: string; url: string; title: string; groupId?: string; pinned?: boolean; zoom?: number }
+export interface Session { tabs: SavedTab[]; groups: TabGroup[]; active: Record<string, string> }
+
+export type WebAppName = 'outlook' | 'teams' | 'claude';
+export type Sound = 'system' | 'chime' | 'ping' | 'pop' | 'none';
+export interface NotifyPref { enabled: boolean; sound: Sound }
+export interface NotifyPrefs { outlook: NotifyPref; teams: NotifyPref; claude: NotifyPref; jobs: NotifyPref; quietWhenVisible: boolean; muteUntil: string | null }
+export interface Panel { open: boolean; app: WebAppName; side: 'left' | 'right'; width: number }
+
+export interface Data {
+  todos: Todo[];
+  focus: string[]; // "job:<sysId>" or "todo:<id>", max 3
+  time: TimeEntry[];
+  notes: Record<string, JobNote>; // by job sys_id
+  closed: ClosedJob[];
+  alerted: Record<string, true>; // "<sysId>:<kind>:<yyyy-mm-dd>"
+  snippets: Snippet[];
+  requests: SavedRequest[];
+  releases: Release[];
+  clones: Record<string, { next?: string; last?: string }>; // by env id, yyyy-mm-dd
+  bookmarks: Bookmark[];
+  history: HistoryItem[];
+  session: Session;
+  bookmarksBar: boolean;
+  panel: Panel;
+  notify: NotifyPrefs;
+  window: { width: number; height: number; x?: number; y?: number; maximized: boolean } | null;
+}
+
+const EMPTY: Data = { todos: [], focus: [], time: [], notes: {}, closed: [], alerted: {}, snippets: [], requests: [], releases: [], clones: {}, bookmarks: [], history: [], session: { tabs: [], groups: [], active: {} }, bookmarksBar: true,
+  panel: { open: false, app: 'teams', side: 'right', width: 480 },
+  notify: {
+    outlook: { enabled: true, sound: 'chime' }, teams: { enabled: true, sound: 'pop' }, claude: { enabled: false, sound: 'none' },
+    jobs: { enabled: true, sound: 'ping' }, quietWhenVisible: true, muteUntil: null,
+  },
+  window: null,
+};
+
+export class Store {
+  data: Data;
+  constructor(private file: string) {
+    try {
+      const saved = JSON.parse(fs.readFileSync(file, 'utf8'));
+      this.data = { ...structuredClone(EMPTY), ...saved, notify: { ...EMPTY.notify, ...saved.notify }, panel: { ...EMPTY.panel, ...saved.panel } };
+    } catch {
+      this.data = structuredClone(EMPTY);
+    }
+  }
+  save() {
+    const tmp = this.file + '.tmp';
+    fs.writeFileSync(tmp, JSON.stringify(this.data, null, 1));
+    fs.renameSync(tmp, this.file); // atomic-ish, so a crash can't leave half a file
+  }
+}
+
+export const newId = () => Math.random().toString(36).slice(2, 10) + Date.now().toString(36);

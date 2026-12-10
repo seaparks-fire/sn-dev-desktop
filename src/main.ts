@@ -1,0 +1,1294 @@
+import path from 'path';
+import fs from 'fs';
+import {
+  app, BrowserWindow, WebContentsView, ipcMain, session, shell, clipboard, Notification, powerMonitor, globalShortcut,
+  dialog, Menu, Tray, nativeImage, nativeTheme,
+} from 'electron';
+import { loadConfig, saveConfig, configPath, Config, Env } from './config';
+import { SCHEMA, DEFAULTS, SettingKey, validate, validateEnvs, parseAccelerator, matches, toElectronAccelerator, ShortcutAction, SHORTCUT_ACTIONS } from './settings';
+import { Bitwarden } from './bitwarden';
+import { SnClient, AuthError } from './servicenow';
+import { fetchJobs, fetchQueue, diffJobs, Job } from './work';
+import { Store, newId, WebAppName } from './store';
+import { dueStatus, dayKey, weekText, wrapText, standupText } from './today';
+import { searchCode, Hit } from './codesearch';
+import { buildPrompt, PromptMode } from './claudeprompt';
+import { shouldKeepActive } from './presence';
+import { FOCUS_COMPOSER } from './inject';
+import {
+  myChanges, tailLogs, slowTransactions, myUpdateSets, preflight, releaseNotesPrompt, runAtfSuite, fetchForCompare, diffLines,
+  COMPARE_FIELDS, findSysId, selfTest, Check,
+} from './devtools';
+import { EnvTabs, Shortcut, partitionFor } from './tabs';
+import { resolveAddress } from './address';
+import { exportData, importData } from './backup';
+import { startUpdater, UpdateState } from './updater';
+
+// Heights shared with the renderer (it draws these strips; web views sit below them).
+const L = { sidebar: 200, header: 44, tabstrip: 34, toolbar: 38, bookmarks: 30, banner: 30, panelHead: 40, handle: 6 };
+const APP_ID = 'au.personal.sn-dev-desktop';
+
+type Section = 'today' | 'work' | 'browser' | 'code' | 'tools' | 'notes' | 'outlook' | 'teams' | 'claude' | 'settings';
+const WEB_APPS: Record<WebAppName, { partition: string; popupHosts: RegExp }> = {
+  outlook: { partition: 'persist:m365', popupHosts: /(^|\.)(microsoft|microsoftonline|office|office365|live|sharepoint|skype|cloud\.microsoft|microsoft365)(\.com)?$/ },
+  teams: { partition: 'persist:m365', popupHosts: /(^|\.)(microsoft|microsoftonline|office|office365|live|sharepoint|skype|cloud\.microsoft|microsoft365)(\.com)?$/ },
+  claude: { partition: 'persist:claude', popupHosts: /(^|\.)(claude\.ai|anthropic\.com|google\.com)$/ },
+};
+const isWebApp = (s: string): s is WebAppName => s in WEB_APPS;
+
+let win: BrowserWindow;
+let cfg: Config;
+let bw: Bitwarden;
+let store: Store;
+let tabs: EnvTabs;
+let tray: Tray | null = null;
+let quitting = false;
+let syncTimer: NodeJS.Timeout | null = null;
+let updater = { check: () => undefined as void, install: () => undefined as void };
+let updateState: UpdateState = { status: 'off' };
+const appViews = new Map<WebAppName, WebContentsView>();
+const appLastUsed = new Map<WebAppName, number>();
+const unread: Record<WebAppName, number> = { outlook: 0, teams: 0, claude: 0 };
+const titleCounts = new Set<WebAppName>(); // apps whose page title carries an unread count
+const authBlocked = new Map<string, string>(); // env id -> why REST calls are paused
+const logSeen = new Map<string, Set<string>>();
+const liveNotifications = new Set<Notification>(); // kept referenced so click handlers survive GC
+const smoke = { external: [] as string[], notifications: [] as { kind: string; title: string; body: string; silent: boolean }[], sounds: [] as string[] };
+
+const state = {
+  section: 'today' as Section,
+  env: '',
+  overlay: false,
+  dragging: false,
+  jobs: [] as Job[],
+  queue: [] as Job[],
+  queueError: null as string | null,
+  lastSync: null as string | null,
+  syncing: false,
+  syncError: null as string | null,
+  presence: true,
+  screenLocked: false,
+  message: null as string | null,
+  atf: null as null | { env: string; suite: string; pct: number; status: string; result?: unknown; error?: string },
+  selfTest: null as null | { running: boolean; results: { env: string; checks: Check[] }[] },
+};
+
+// ---------- helpers ----------
+
+const envById = (id: string) => cfg.envs.find((e) => e.id === id);
+const jobsFile = () => path.join(app.getPath('userData'), 'jobs.json');
+const allJobs = () => [...state.jobs, ...state.queue];
+const isSmoke = () => !!process.env.SNDD_SMOKE;
+
+function openExternal(url: string) {
+  if (isSmoke()) smoke.external.push(url);
+  else if (/^https?:/i.test(url)) void shell.openExternal(url);
+}
+
+// Many things call push() in a burst (tab events, sync); send one update per tick.
+let pushQueued = false;
+function push(message?: string | null) {
+  if (message !== undefined) state.message = message;
+  if (pushQueued || !win || win.isDestroyed()) return;
+  pushQueued = true;
+  setImmediate(() => {
+    pushQueued = false;
+    if (win.isDestroyed()) return;
+    const { history: _h, session: _s, ...storeLite } = store.data;
+    win.webContents.send('state', {
+      ...state,
+      prod: !!envById(state.env)?.prod,
+      ext: tabs.extStatus.get(state.env) ?? '',
+      browser: tabs.summary(state.env),
+      tabCounts: Object.fromEntries(cfg.envs.map((e) => [e.id, tabs.forEnv(e.id).length])),
+      bw: { unlocked: bw.unlocked, hasApiKey: bw.hasApiKey() },
+      configPath: configPath(),
+      store: storeLite,
+      cfg,
+      unread,
+      authBlocked: Object.fromEntries(authBlocked),
+      autofillPaused: [...tabs.autofillPaused],
+      downloads: tabs.downloads.filter((d) => d.state === 'progressing').length,
+      update: updateState,
+      muted: muted(),
+      panelWidth: panelWidth(),
+      layout: L,
+    });
+  });
+}
+
+let saveTimer: NodeJS.Timeout | null = null;
+/** Debounced save of tabs/history/window (these change constantly). */
+function saveSoon() {
+  if (saveTimer) return;
+  saveTimer = setTimeout(() => {
+    saveTimer = null;
+    store.data.session = tabs.toSession();
+    store.save();
+  }, 1000);
+}
+
+// ---------- REST with lockout protection ----------
+
+/**
+ * Runs a REST call for an env with its Bitwarden login. On a 401 it re-reads the vault once (the password may have
+ * changed) and only retries if the password is different; otherwise REST for that env pauses until you retry,
+ * so the app can't lock your account by repeating a bad password every few minutes.
+ */
+async function withSn<T>(envId: string, fn: (sn: SnClient, me: string, env: Env) => Promise<T>, opts: { force?: boolean } = {}): Promise<T> {
+  const env = envById(envId);
+  if (!env) throw new Error(`Unknown environment ${envId}`);
+  if (!env.bitwardenItem) throw new Error(`No Bitwarden item set for ${env.id}. Add one in Options › Environments.`);
+  if (authBlocked.has(env.id) && !opts.force) {
+    throw new Error(`${env.id}: paused after a failed login so your account isn't locked. Fix the Bitwarden item, then use Options › Self-test (or unlock again).`);
+  }
+  const c = await bw.item(env.bitwardenItem);
+  try {
+    const out = await fn(new SnClient(env.url, c), c.username, env);
+    if (authBlocked.delete(env.id)) push();
+    return out;
+  } catch (e) {
+    if (!(e instanceof AuthError)) throw e;
+    const fresh = await bw.refresh(env.bitwardenItem).catch(() => c);
+    if (fresh.password !== c.password || fresh.username !== c.username) {
+      try {
+        const out = await fn(new SnClient(env.url, fresh), fresh.username, env);
+        authBlocked.delete(env.id);
+        return out;
+      } catch (e2) {
+        if (!(e2 instanceof AuthError)) throw e2;
+        e = e2;
+      }
+    }
+    authBlocked.set(env.id, (e as Error).message);
+    push(`${env.id}: login refused, so background requests are paused to avoid locking your account. Check the Bitwarden item, then run Options › Self-test.`);
+    throw e;
+  }
+}
+
+// ---------- Outlook / Teams / Claude ----------
+
+const preparedAppSessions = new Set<string>();
+function prepareAppSession(partition: string) {
+  if (preparedAppSessions.has(partition)) return;
+  preparedAppSessions.add(partition);
+  const ses = session.fromPartition(partition);
+  // Notifications go through our shim; calls need mic/camera; copying needs clipboard writes.
+  const allowed = new Set(['notifications', 'media', 'clipboard-sanitized-write', 'fullscreen']);
+  ses.setPermissionRequestHandler((_wc, perm, cb) => cb(allowed.has(perm)));
+  ses.setPermissionCheckHandler((_wc, perm) => allowed.has(perm));
+  ses.setSpellCheckerLanguages([cfg.spellcheckLanguage]);
+}
+
+function appUrl(name: WebAppName) {
+  return name === 'outlook' ? cfg.outlookUrl : name === 'teams' ? cfg.teamsUrl : cfg.claudeProjectUrl;
+}
+
+function appView(name: WebAppName): WebContentsView {
+  const existing = appViews.get(name);
+  if (existing) return existing;
+  const spec = WEB_APPS[name];
+  prepareAppSession(spec.partition);
+  const view = new WebContentsView({
+    webPreferences: {
+      partition: spec.partition,
+      preload: path.join(__dirname, 'webapp-preload.js'),
+      // Mail and chat keep running in the background so notifications arrive on time.
+      backgroundThrottling: name === 'claude',
+      autoplayPolicy: 'no-user-gesture-required',
+      spellcheck: cfg.spellcheck,
+    },
+  });
+  const wc = view.webContents;
+  // Sign-in popups stay in the app (same session); other links go to your normal browser.
+  wc.setWindowOpenHandler(({ url }) => {
+    try {
+      if (spec.popupHosts.test(new URL(url).hostname)) return { action: 'allow' };
+    } catch { /* bad URL */ }
+    openExternal(url);
+    return { action: 'deny' };
+  });
+  wc.on('page-title-updated', (_e, title) => {
+    const m = title.match(/^\((\d+)\)/);
+    if (m) titleCounts.add(name);
+    if (titleCounts.has(name)) {
+      unread[name] = m ? Number(m[1]) : 0;
+      push();
+    }
+  });
+  wc.on('before-input-event', (e, input) => {
+    const s = matchShortcut({ ctrl: input.control || input.meta, shift: input.shift, alt: input.alt, code: input.code, key: input.key, type: input.type });
+    if (!s) return;
+    e.preventDefault();
+    if (s === 'devtools') wc.openDevTools({ mode: 'detach' });
+    else void runShortcut(s, wc);
+  });
+  wc.on('context-menu', (_e, p) => {
+    const items: Electron.MenuItemConstructorOptions[] = [];
+    if (p.misspelledWord) {
+      for (const sug of p.dictionarySuggestions.slice(0, 5)) items.push({ label: sug, click: () => wc.replaceMisspelling(sug) });
+      items.push({ type: 'separator' });
+    }
+    if (p.linkURL) items.push({ label: 'Open link in your browser', click: () => openExternal(p.linkURL) }, { label: 'Copy link address', click: () => clipboard.writeText(p.linkURL) }, { type: 'separator' });
+    if (p.isEditable) items.push({ role: 'cut' }, { role: 'copy' }, { role: 'paste' }, { type: 'separator' });
+    else if (p.selectionText) items.push({ role: 'copy' }, { type: 'separator' });
+    items.push({ label: 'Back', enabled: wc.navigationHistory.canGoBack(), click: () => wc.navigationHistory.goBack() }, { label: 'Reload', click: () => wc.reload() }, { label: 'Inspect', click: () => wc.inspectElement(p.x, p.y) });
+    Menu.buildFromTemplate(items).popup({ window: win });
+  });
+  void wc.loadURL(appUrl(name)).catch(() => undefined);
+  appViews.set(name, view);
+  win.contentView.addChildView(view);
+  view.setVisible(false);
+  return view;
+}
+
+function appVisible(name: WebAppName) {
+  if (!win.isFocused() || win.isMinimized() || !win.isVisible()) return false;
+  if (state.section === name) return true;
+  return store.data.panel.open && store.data.panel.app === name && state.section !== name;
+}
+
+// ---------- notifications ----------
+
+function muted() {
+  const m = store.data.notify.muteUntil;
+  return !!m && Date.now() < new Date(m).getTime();
+}
+
+type NotifyKind = 'outlook' | 'teams' | 'claude' | 'jobs';
+const NOTIFY_KEYS: Record<NotifyKind, ['notifyOutlook' | 'notifyTeams' | 'notifyClaude' | 'notifyJobs', 'soundOutlook' | 'soundTeams' | 'soundClaude' | 'soundJobs']> = {
+  outlook: ['notifyOutlook', 'soundOutlook'], teams: ['notifyTeams', 'soundTeams'], claude: ['notifyClaude', 'soundClaude'], jobs: ['notifyJobs', 'soundJobs'],
+};
+
+/** One place for every desktop alert: respects mute, per-kind on/off and the chosen sound. */
+function notify(kind: NotifyKind, title: string, body: string, onClick?: () => void): boolean {
+  const [onKey, soundKey] = NOTIFY_KEYS[kind];
+  if (!cfg[onKey] || muted()) return false;
+  const sound = cfg[soundKey];
+  const silent = sound !== 'system';
+  if (isSmoke()) smoke.notifications.push({ kind, title, body, silent });
+  if (Notification.isSupported()) {
+    const n = new Notification({ title, body: body.slice(0, 250), silent });
+    liveNotifications.add(n);
+    n.on('click', () => { focusWindow(); onClick?.(); });
+    n.on('close', () => liveNotifications.delete(n));
+    n.show();
+    setTimeout(() => liveNotifications.delete(n), 10 * 60_000);
+  }
+  if (sound !== 'system' && sound !== 'none') {
+    if (isSmoke()) smoke.sounds.push(sound);
+    win.webContents.send('sound', { name: sound, volume: cfg.soundVolume / 100 });
+  }
+  return true;
+}
+
+function focusWindow() {
+  if (win.isMinimized()) win.restore();
+  win.show();
+  win.focus();
+}
+
+function onWebAppNotification(name: WebAppName, n: { title: string; body: string }) {
+  const id = newId();
+  if (!titleCounts.has(name) && !appVisible(name)) { unread[name]++; push(); }
+  if (cfg.quietWhenVisible && appVisible(name)) return id;
+  notify(name, n.title || (name === 'teams' ? 'Teams' : name === 'outlook' ? 'Outlook' : 'Claude'), n.body, () => {
+    void openWebApp(name).then(() => appViews.get(name)?.webContents.send('webapp:click', id));
+  });
+  return id;
+}
+
+/** Bring an app forward wherever it lives: the panel if it's allowed there, otherwise full view. */
+async function openWebApp(name: WebAppName) {
+  if (state.section === name) return;
+  if (cfg.panelApps.includes(name)) await setPanel({ open: true, app: name });
+  else await show(name);
+}
+
+// ---------- side panel ----------
+
+let panelAnim: number | null = null; // current width while sliding
+
+function panelWidth() {
+  const [w] = win ? win.getContentSize() : [1440];
+  const max = Math.max(320, w - L.sidebar - 420);
+  return Math.round(Math.min(max, Math.max(320, store.data.panel.width || cfg.panelWidth)));
+}
+
+async function setPanel(patch: Partial<typeof store.data.panel>) {
+  const p = store.data.panel;
+  const wasOpen = p.open;
+  const next = { ...p, ...patch };
+  if (next.open && !cfg.panelApps.includes(next.app)) next.app = cfg.panelApps[0] ?? next.app;
+  if (next.open && !cfg.panelApps.length) next.open = false;
+  // The same app can't be in the panel and full view at once: the panel wins, full view goes back to Today.
+  if (next.open && state.section === next.app) state.section = 'today';
+  if (next.open) { appView(next.app); appLastUsed.set(next.app, Date.now()); unread[next.app] = titleCounts.has(next.app) ? unread[next.app] : 0; }
+  const animate = cfg.panelAnimate && wasOpen !== next.open && !isSmoke();
+  if (!next.open && animate) {
+    await slide(panelWidth(), 0);
+    store.data.panel = next;
+  } else {
+    store.data.panel = next;
+    if (next.open && animate) await slide(0, panelWidth());
+  }
+  saveSoon();
+  layout();
+  push();
+}
+
+function slide(from: number, to: number) {
+  return new Promise<void>((resolve) => {
+    const start = Date.now();
+    const step = () => {
+      const t = Math.min(1, (Date.now() - start) / 160);
+      const e = 1 - Math.pow(1 - t, 3);
+      panelAnim = from + (to - from) * e;
+      layout();
+      win.webContents.send('panel-width', Math.round(panelAnim));
+      if (t < 1) setTimeout(step, 12);
+      else { panelAnim = null; resolve(); }
+    };
+    step();
+  });
+}
+
+// ---------- layout ----------
+
+function browserTop() {
+  return L.header + L.tabstrip + L.toolbar + (store.data.bookmarksBar ? L.bookmarks : 0) + (envById(state.env)?.prod && cfg.prodBanner ? L.banner : 0);
+}
+
+function visibleMainView(): WebContentsView | undefined {
+  if (state.section === 'browser') return tabs.activeView(state.env);
+  if (isWebApp(state.section)) return appViews.get(state.section);
+  return undefined;
+}
+
+function layout() {
+  if (!win || win.isDestroyed()) return;
+  const [w, h] = win.getContentSize();
+  const p = store.data.panel;
+  const hide = state.overlay || state.dragging;
+  const pw = panelAnim ?? (p.open ? panelWidth() : 0);
+  const panelOn = pw > 0 && !hide;
+  const mainX = L.sidebar + (p.side === 'left' ? pw : 0);
+  const mainW = Math.max(0, w - L.sidebar - pw);
+
+  const main = hide ? undefined : visibleMainView();
+  const panelView = panelOn && p.app !== state.section ? appViews.get(p.app) : undefined;
+  for (const v of [...tabs.views(), ...appViews.values()]) v.setVisible(v === main || v === panelView);
+  const top = state.section === 'browser' ? browserTop() : L.header;
+  if (main) main.setBounds({ x: mainX, y: top, width: mainW, height: Math.max(0, h - top) });
+  if (panelView) {
+    const x = p.side === 'right' ? w - pw + L.handle : L.sidebar;
+    panelView.setBounds({ x, y: L.panelHead, width: Math.max(0, pw - L.handle), height: Math.max(0, h - L.panelHead) });
+  }
+  tabs.touch(main);
+  for (const [n, v] of appViews) if (v === main || v === panelView) appLastUsed.set(n, Date.now());
+}
+
+async function show(section: Section, envId?: string) {
+  if (envId && envById(envId)) state.env = envId;
+  if (isWebApp(section) && store.data.panel.open && store.data.panel.app === section) {
+    store.data.panel = { ...store.data.panel, open: false };
+  }
+  state.section = section;
+  if (section === 'browser') await tabs.ensure(state.env);
+  if (isWebApp(section)) { appView(section); if (!titleCounts.has(section)) unread[section] = 0; }
+  layout();
+  push();
+}
+
+function currentWc(): Electron.WebContents | undefined {
+  return visibleMainView()?.webContents;
+}
+
+// ---------- shortcuts ----------
+
+let accels: [ShortcutAction, ReturnType<typeof parseAccelerator>][] = [];
+function compileShortcuts() {
+  accels = (Object.keys(SHORTCUT_ACTIONS) as ShortcutAction[]).map((k) => [k, parseAccelerator(cfg.shortcuts[k] || '')]);
+}
+
+type KeyEvent = { ctrl: boolean; shift: boolean; alt: boolean; code: string; key: string; type?: string };
+function matchShortcut(e: KeyEvent): ShortcutAction | Shortcut | 'devtools' | null {
+  if (e.type && e.type !== 'keyDown') return null;
+  if (e.key === 'F12') return 'devtools';
+  if (e.key === 'F5') return 'reload';
+  for (const [action, a] of accels) if (a && matches(a, e)) return action;
+  if (e.ctrl && !e.shift && !e.alt && /^Digit[1-9]$/.test(e.code)) return `tab${e.code.slice(-1)}` as Shortcut;
+  return null;
+}
+
+async function runShortcut(s: ShortcutAction | Shortcut, source?: Electron.WebContents) {
+  const wc = source && source !== win.webContents ? source : currentWc();
+  const inBrowser = state.section === 'browser';
+  switch (s) {
+    case 'palette': case 'find': case 'focusAddress':
+      win.webContents.focus();
+      win.webContents.send('shortcut', s);
+      return;
+    case 'newTab': if (inBrowser) { await tabs.newTab(state.env, newTabUrl(state.env)); layout(); push(); } return;
+    case 'closeTab': if (inBrowser) { const t = tabs.activeTab(state.env); if (t) tabs.close(t.id); await tabs.ensureIfAny(state.env); layout(); push(); } return;
+    case 'reopenTab': await tabs.reopenClosed(inBrowser ? state.env : undefined); if (!inBrowser) state.section = 'browser'; layout(); push(); return;
+    case 'nextTab': case 'prevTab': if (inBrowser) { await tabs.cycle(state.env, s === 'nextTab' ? 1 : -1); layout(); push(); } return;
+    case 'back': if (wc?.navigationHistory.canGoBack()) wc.navigationHistory.goBack(); return;
+    case 'forward': if (wc?.navigationHistory.canGoForward()) wc.navigationHistory.goForward(); return;
+    case 'reload': wc?.reload(); return;
+    case 'zoomIn': case 'zoomOut': case 'zoomReset':
+      if (inBrowser) tabs.zoom(state.env, s === 'zoomIn' ? 'in' : s === 'zoomOut' ? 'out' : 'reset');
+      else if (wc) wc.setZoomLevel(s === 'zoomReset' ? 0 : wc.getZoomLevel() + (s === 'zoomIn' ? 0.5 : -0.5));
+      push();
+      return;
+    case 'print': wc?.print(); return;
+    case 'bookmark': if (inBrowser) { const t = tabs.activeTab(state.env); if (t) addBookmark(state.env, t.view?.webContents.getURL() || t.url, t.title); } return;
+    case 'bookmarksBar': store.data.bookmarksBar = !store.data.bookmarksBar; store.save(); layout(); push(); return;
+    case 'panelOutlook': case 'panelTeams': case 'panelClaude': {
+      const name = s === 'panelOutlook' ? 'outlook' : s === 'panelTeams' ? 'teams' : 'claude';
+      const p = store.data.panel;
+      await setPanel(p.open && p.app === name ? { open: false } : { open: true, app: name });
+      return;
+    }
+    case 'panelClose': await setPanel({ open: false }); return;
+    case 'goToday': await show('today'); return;
+    case 'goWork': await show('work'); return;
+    case 'goBrowser': await show('browser'); return;
+    case 'sync': void sync(); return;
+    default:
+      if (s.startsWith('tab') && inBrowser) { await tabs.selectIndex(state.env, Number(s.slice(3))); layout(); push(); }
+  }
+}
+
+function newTabUrl(envId: string) {
+  const env = envById(envId)!;
+  const p = cfg.newTabPath || '/';
+  return env.url.replace(/\/$/, '') + (p.startsWith('/') ? p : '/' + p);
+}
+
+// ---------- bookmarks / open in another env ----------
+
+function pathOf(url: string) {
+  try { const u = new URL(url); return u.pathname + u.search + u.hash; } catch { return url; }
+}
+
+function addBookmark(envId: string, url: string, title: string) {
+  const p = pathOf(url);
+  if (store.data.bookmarks.some((b) => b.path === p && (b.env === '*' || b.env === envId))) return push('Already bookmarked');
+  store.data.bookmarks.push({ id: newId(), title: (title || p).replace(/\s*\|\s*ServiceNow\s*$/i, '').slice(0, 80), path: p, env: '*', folder: '' });
+  store.save();
+  push('Bookmarked. Right-click it in the bookmarks bar to rename or file it.');
+}
+
+async function openInEnv(envId: string, url: string) {
+  const env = envById(envId);
+  if (!env) return;
+  await show('browser', env.id);
+  await tabs.newTab(env.id, env.url.replace(/\/$/, '') + pathOf(url));
+  layout();
+  push();
+}
+
+// ---------- My work sync ----------
+
+async function sync() {
+  if (state.syncing) return;
+  if (!bw.unlocked) { state.syncError = 'Unlock Bitwarden to sync'; return push(); }
+  state.syncing = true;
+  push();
+  try {
+    await withSn(cfg.workEnv, async (sn, me, env) => {
+      const next = await fetchJobs(sn, state.jobs, cfg.notesPerJob);
+      for (const ch of diffJobs(state.jobs, next, me)) {
+        if ((ch.kind === 'new' && !cfg.notifyNewJobs) || (ch.kind === 'priority' && !cfg.notifyPriority) || (ch.kind === 'updated' && !cfg.notifyUpdated)) continue;
+        const what = ch.kind === 'new' ? 'New' : ch.kind === 'priority' ? `Priority now ${ch.job.priority}` : 'Updated';
+        notify('jobs', `${what}: ${ch.job.number}`, ch.job.shortDescription, () => openJob(ch.job.sysId));
+      }
+      recordClosed(state.jobs, next);
+      state.jobs = next;
+      state.lastSync = new Date().toISOString();
+      if (cfg.notifyDue) dueAlerts(next);
+      if (cfg.showGroupQueue) {
+        try {
+          state.queue = await fetchQueue(sn);
+          state.queueError = null;
+        } catch (e) {
+          if (e instanceof AuthError) throw e;
+          state.queueError = (e as Error).message;
+        }
+      } else state.queue = [];
+      void env;
+    });
+    state.syncError = null;
+    fs.writeFileSync(jobsFile(), JSON.stringify({ lastSync: state.lastSync, jobs: state.jobs }));
+  } catch (e) {
+    state.syncError = (e as Error).message;
+  } finally {
+    state.syncing = false;
+    push();
+  }
+}
+
+function openJob(sysId: string) {
+  state.section = 'work';
+  win.webContents.send('select-job', sysId);
+  layout();
+  push();
+}
+
+// Jobs that dropped out of "my active jobs" since last sync: log them, finish linked to-dos, stop their timer.
+function recordClosed(prev: Job[], next: Job[]) {
+  if (!prev.length) return;
+  const nextIds = new Set(next.map((j) => j.sysId));
+  const now = new Date().toISOString();
+  for (const j of prev.filter((p) => !nextIds.has(p.sysId))) {
+    store.data.closed.push({ sysId: j.sysId, number: j.number, title: j.shortDescription, at: now });
+    for (const t of store.data.todos) if (t.jobSysId === j.sysId && !t.done) { t.done = true; t.doneAt = now; }
+    for (const e of store.data.time) if (e.jobSysId === j.sysId && !e.end) e.end = now;
+    store.data.focus = store.data.focus.filter((f) => f !== `job:${j.sysId}`);
+  }
+  store.data.closed = store.data.closed.slice(-500);
+  store.save();
+}
+
+// One notification per job per kind per day.
+function dueAlerts(jobs: Job[]) {
+  const now = new Date();
+  for (const j of jobs) {
+    const st = dueStatus(j, now, cfg.dueSoonHours);
+    if (!st) continue;
+    const key = `${j.sysId}:${st}:${dayKey(now)}`;
+    if (store.data.alerted[key]) continue;
+    store.data.alerted[key] = true;
+    const label = st === 'overdue' ? 'Overdue' : st === 'today' ? 'Due today' : `Due within ${cfg.dueSoonHours} h`;
+    notify('jobs', `${label}: ${j.number}`, j.shortDescription, () => openJob(j.sysId));
+  }
+  const cutoff = dayKey(new Date(Date.now() - 7 * 86400_000));
+  for (const k of Object.keys(store.data.alerted)) if (k.split(':')[2] < cutoff) delete store.data.alerted[k];
+  store.save();
+}
+
+function stopTimer() {
+  const now = new Date().toISOString();
+  for (const e of store.data.time) if (!e.end) e.end = now;
+}
+
+// ---------- Claude ----------
+
+async function pasteToClaude(text: string, what: string): Promise<'pasted' | 'copied'> {
+  clipboard.writeText(text);
+  if (cfg.claudeOpenIn === 'panel' && cfg.panelApps.includes('claude')) await setPanel({ open: true, app: 'claude' });
+  else await show('claude');
+  if (!cfg.claudeAutoPaste) {
+    push(`${what} copied. Click the Claude message box and press Ctrl+V.`);
+    return 'copied';
+  }
+  const wc = appView('claude').webContents;
+  await wc.loadURL(cfg.claudeProjectUrl).catch(() => undefined); // fresh chat in the project
+  const claudeHost = new URL(cfg.claudeProjectUrl).host;
+  for (let i = 0; i < 30; i++) {
+    let host = '';
+    try { host = new URL(wc.getURL()).host; } catch { /* not loaded */ }
+    // Only ever paste into Claude itself, never a sign-in page or anything it redirected to.
+    if (host && host !== claudeHost && !wc.isLoading()) break;
+    if (host === claudeHost && await wc.executeJavaScript(FOCUS_COMPOSER).catch(() => false)) {
+      wc.focus();
+      wc.paste();
+      push(`${what} pasted into Claude. Check it, then press Send.`);
+      return 'pasted';
+    }
+    await new Promise((r) => setTimeout(r, 500));
+  }
+  push(`${what} copied. Sign in to Claude if needed, then click the message box and press Ctrl+V.`);
+  return 'copied';
+}
+
+function analyse(sysId: string, mode: PromptMode = 'analyse') {
+  const job = allJobs().find((j) => j.sysId === sysId);
+  if (!job) throw new Error('Job not found; try syncing');
+  const label = { analyse: 'Ticket', tests: 'Test-steps request', worknote: 'Work note request' }[mode];
+  return pasteToClaude(buildPrompt(job, mode, { names: cfg.redactNames, emails: cfg.redactEmails, phones: cfg.redactPhones, attachments: cfg.includeAttachmentNames }), label);
+}
+
+// ---------- self-test ----------
+
+async function runSelfTest() {
+  state.selfTest = { running: true, results: [] };
+  push();
+  const bwCheck: Check[] = [];
+  try { bwCheck.push({ name: 'Bitwarden CLI', ok: true, detail: `Version ${await bw.version()}` }); } catch (e) { bwCheck.push({ name: 'Bitwarden CLI', ok: false, detail: (e as Error).message }); }
+  bwCheck.push({ name: 'Vault', ok: bw.unlocked, detail: bw.unlocked ? 'Unlocked' : 'Locked: unlock to test the environments' });
+  bwCheck.push({ name: 'API key', ok: bw.hasApiKey() ? true : null, detail: bw.hasApiKey() ? 'Saved' : 'Not saved (only needed if the CLI is logged out)' });
+  state.selfTest.results.push({ env: 'Bitwarden', checks: bwCheck });
+  push();
+  for (const env of cfg.envs) {
+    const checks: Check[] = [];
+    if (!env.bitwardenItem) checks.push({ name: 'Bitwarden item', ok: false, detail: 'Not set for this environment' });
+    else if (bw.unlocked) {
+      try {
+        await bw.refresh(env.bitwardenItem);
+        checks.push({ name: 'Bitwarden item', ok: true, detail: `"${env.bitwardenItem}" found` });
+        authBlocked.delete(env.id);
+        tabs.retryLogin(env.id);
+        checks.push(...await withSn(env.id, (sn, me) => selfTest(sn, me, { isWorkEnv: env.id === cfg.workEnv, prod: !!env.prod }), { force: true }));
+      } catch (e) {
+        checks.push({ name: e instanceof AuthError ? 'REST login' : 'Bitwarden item', ok: false, detail: (e as Error).message });
+      }
+    }
+    const ext = tabs.extStatus.get(env.id);
+    checks.push({ name: 'SN Utils', ok: ext ? /loaded/.test(ext) : null, detail: ext ?? 'Open this environment in the Browser to load it' });
+    state.selfTest.results.push({ env: env.id, checks });
+    push();
+  }
+  state.selfTest.running = false;
+  push();
+}
+
+// ---------- backup ----------
+
+function exportBackup(file: string) {
+  fs.writeFileSync(file, exportData(store.data));
+}
+function importBackup(file: string) {
+  const { data, added } = importData(store.data, fs.readFileSync(file, 'utf8'));
+  store.data = data;
+  store.save();
+  push(`Imported ${added} item${added === 1 ? '' : 's'}. Nothing already here was changed.`);
+  return added;
+}
+
+// ---------- settings ----------
+
+function applySetting(key: SettingKey) {
+  switch (key) {
+    case 'syncMinutes': restartSync(); break;
+    case 'launchAtLogin': if (!isSmoke()) app.setLoginItemSettings({ openAtLogin: cfg.launchAtLogin, args: cfg.startMinimised ? ['--minimised'] : [] }); break;
+    case 'startMinimised': if (!isSmoke() && cfg.launchAtLogin) app.setLoginItemSettings({ openAtLogin: true, args: cfg.startMinimised ? ['--minimised'] : [] }); break;
+    case 'closeToTray': setupTray(); break;
+    case 'shortcuts': compileShortcuts(); break;
+    case 'quickAddShortcut': registerQuickAdd(); break;
+    case 'theme': nativeTheme.themeSource = cfg.theme; break;
+    case 'uiScale': win.webContents.setZoomFactor(cfg.uiScale / 100); break;
+    case 'spellcheck': case 'spellcheckLanguage':
+      for (const v of [...tabs.views(), ...appViews.values()]) {
+        v.webContents.session.setSpellCheckerEnabled(cfg.spellcheck);
+        v.webContents.session.setSpellCheckerLanguages([cfg.spellcheckLanguage]);
+      }
+      break;
+    case 'panelApps': if (!cfg.panelApps.includes(store.data.panel.app)) void setPanel({ open: false }); break;
+    case 'prodBanner': case 'panelSide': layout(); break;
+  }
+  if (key === 'panelSide') store.data.panel.side = cfg.panelSide;
+  if (key === 'panelWidth') store.data.panel.width = cfg.panelWidth;
+}
+
+function restartSync() {
+  if (syncTimer) clearInterval(syncTimer);
+  syncTimer = setInterval(() => void sync(), cfg.syncMinutes * 60_000);
+}
+
+function registerQuickAdd() {
+  globalShortcut.unregisterAll();
+  const acc = toElectronAccelerator(cfg.quickAddShortcut);
+  if (!acc) return;
+  try {
+    const ok = globalShortcut.register(acc, async () => {
+      focusWindow();
+      await show('today');
+      win.webContents.focus();
+      win.webContents.send('quickadd');
+    });
+    if (!ok) push(`${cfg.quickAddShortcut} is already used by another app. Pick another in Options › Keyboard shortcuts.`);
+  } catch { /* invalid accelerator: validated already */ }
+}
+
+function trayIcon() {
+  const p = path.join(__dirname, 'renderer', 'icon.png');
+  return fs.existsSync(p) ? nativeImage.createFromPath(p).resize({ width: 16, height: 16 }) : nativeImage.createEmpty();
+}
+
+function setupTray() {
+  if (!cfg.closeToTray) { tray?.destroy(); tray = null; return; }
+  if (tray) return;
+  tray = new Tray(trayIcon());
+  tray.setToolTip('SN Dev Desktop');
+  tray.on('click', focusWindow);
+  tray.setContextMenu(Menu.buildFromTemplate([
+    { label: 'Open', click: focusWindow },
+    { label: 'Quick-add to-do', click: () => { focusWindow(); void show('today').then(() => win.webContents.send('quickadd')); } },
+    { label: 'Sync now', click: () => void sync() },
+    { label: 'Mute notifications for 1 hour', click: () => { store.data.notify.muteUntil = new Date(Date.now() + 3600_000).toISOString(); store.save(); push(); } },
+    { type: 'separator' },
+    { label: 'Quit', click: () => { quitting = true; app.quit(); } },
+  ]));
+}
+
+// ---------- background timers ----------
+
+function startTimers() {
+  restartSync();
+
+  powerMonitor.on('lock-screen', () => {
+    state.screenLocked = true;
+    if (cfg.lockOnScreenLock) void bw.lock().then(() => push());
+  });
+  powerMonitor.on('unlock-screen', () => { state.screenLocked = false; });
+
+  setInterval(() => {
+    const idle = powerMonitor.getSystemIdleTime();
+    if (bw.unlocked && idle >= cfg.autoLockMinutes * 60) void bw.lock().then(() => push('Bitwarden locked after inactivity'));
+
+    const teams = appViews.get('teams');
+    if (teams && cfg.presenceKeepAlive && state.presence && shouldKeepActive(idle, cfg.presenceIdleMinutes, state.screenLocked)) {
+      // You're active somewhere on the PC, so let Teams know. Stops as soon as you're idle.
+      teams.webContents.sendInputEvent({ type: 'mouseMove', x: 5 + Math.floor(Math.random() * 20), y: 5 + Math.floor(Math.random() * 20) });
+    }
+    unloadIdle();
+    pruneHistory();
+  }, 60_000);
+}
+
+function unloadIdle() {
+  const visible = visibleMainView();
+  if (tabs.unloadIdle(cfg.idleUnloadMinutes, visible)) push();
+  if (!cfg.idleUnloadMinutes) return;
+  // Apps with notifications on stay loaded, otherwise their alerts would stop.
+  for (const [name, view] of appViews) {
+    const keep = (name === 'outlook' && cfg.notifyOutlook) || (name === 'teams' && (cfg.notifyTeams || cfg.presenceKeepAlive)) || (name === 'claude' && cfg.notifyClaude);
+    const shown = view === visible || (store.data.panel.open && store.data.panel.app === name);
+    if (keep || shown || Date.now() - (appLastUsed.get(name) ?? 0) < cfg.idleUnloadMinutes * 60_000) continue;
+    win.contentView.removeChildView(view);
+    view.webContents.close();
+    appViews.delete(name);
+  }
+}
+
+function pruneHistory() {
+  const cutoff = new Date(Date.now() - cfg.historyDays * 86400_000).toISOString();
+  const before = store.data.history.length;
+  store.data.history = store.data.history.filter((h) => h.at >= cutoff).slice(-5000);
+  if (store.data.history.length !== before) saveSoon();
+}
+
+// ---------- IPC ----------
+
+function handle(channel: string, fn: (...args: any[]) => unknown) {
+  ipcMain.handle(channel, (_e, ...args) => fn(...args));
+}
+
+function registerIpc() {
+  handle('init', () => ({ envs: cfg.envs, schema: SCHEMA, defaults: DEFAULTS, shortcutNames: SHORTCUT_ACTIONS }));
+  handle('show', (section: Section, envId?: string) => show(section, envId));
+  handle('overlay', (on: boolean) => { state.overlay = on; layout(); });
+  handle('dismiss', () => push(null));
+  handle('key', (e: KeyEvent) => {
+    const s = matchShortcut(e);
+    if (!s || s === 'devtools') return false;
+    void runShortcut(s);
+    return true;
+  });
+
+  // Bitwarden
+  handle('bw:unlock', async (pw: string) => {
+    await bw.unlock(pw);
+    authBlocked.clear();
+    tabs.resumeAll();
+    push('Bitwarden unlocked');
+    void sync();
+  });
+  handle('bw:lock', async () => { await bw.lock(); push('Bitwarden locked'); });
+  handle('bw:saveKey', (id: string, secret: string) => { bw.saveApiKey(id.trim(), secret.trim()); push('API key saved'); });
+  handle('bw:totp', async () => {
+    const env = envById(state.env);
+    if (!env?.bitwardenItem) throw new Error('No Bitwarden item for this environment');
+    clipboard.writeText(await bw.totp(env.bitwardenItem));
+    push(`${env.id} MFA code copied`);
+  });
+
+  // Browser tabs
+  handle('tab:new', async (envId?: string, url?: string) => { const e = envId ?? state.env; await show('browser', e); await tabs.newTab(e, url ?? newTabUrl(e)); layout(); push(); });
+  handle('tab:select', async (id: string) => { await tabs.select(id); layout(); push(); });
+  handle('tab:close', async (id: string) => { tabs.close(id); await tabs.ensureIfAny(state.env); layout(); push(); });
+  handle('tab:menu', (id: string) => tabs.tabMenu(id));
+  handle('tab:move', (id: string, beforeId: string | null) => { tabs.move(id, beforeId); push(); });
+  handle('tab:reopen', async () => { await tabs.reopenClosed(state.env); layout(); push(); });
+  handle('group:menu', (id: string) => tabs.groupMenu(id, () => win.webContents.send('group-rename', id)));
+  handle('group:update', (id: string, patch: { name?: string; color?: string; collapsed?: boolean }) => { tabs.updateGroup(id, patch); layout(); push(); });
+  handle('nav', (what: 'back' | 'forward' | 'reload' | 'stop') => {
+    const wc = currentWc();
+    if (!wc) return;
+    if (what === 'back' && wc.navigationHistory.canGoBack()) wc.navigationHistory.goBack();
+    else if (what === 'forward' && wc.navigationHistory.canGoForward()) wc.navigationHistory.goForward();
+    else if (what === 'reload') wc.reload();
+    else if (what === 'stop') wc.stop();
+  });
+  handle('address', async (text: string) => {
+    const env = envById(state.env)!;
+    const a = resolveAddress(env.url, text);
+    if (!a) return;
+    if ('url' in a) return tabs.go(env.id, a.url);
+    const hit = await withSn(env.id, (sn) => findSysId(sn, a.sysId));
+    if (!hit) throw new Error(`No record with sys_id ${a.sysId} on ${env.id}`);
+    return tabs.go(env.id, `${env.url}/${hit.table}.do?sys_id=${a.sysId}`);
+  });
+  handle('zoom', (how: 'in' | 'out' | 'reset') => { tabs.zoom(state.env, how); push(); });
+  handle('print', () => currentWc()?.print());
+  handle('find', (text: string, forward = true, next = false) => {
+    const wc = currentWc();
+    if (!wc) return;
+    if (!text) { wc.stopFindInPage('clearSelection'); return; }
+    wc.findInPage(text, { forward, findNext: next });
+  });
+  handle('find:stop', () => currentWc()?.stopFindInPage('clearSelection'));
+  handle('downloads:menu', () => tabs.downloadsMenu());
+  handle('openIn', (envId: string) => { const t = tabs.activeTab(state.env); if (t) return openInEnv(envId, t.view?.webContents.getURL() || t.url); });
+  handle('retryLogin', (envId: string) => { authBlocked.delete(envId); tabs.retryLogin(envId); push(); });
+  handle('copyUrl', () => { const t = tabs.activeTab(state.env); if (t) { clipboard.writeText(t.view?.webContents.getURL() || t.url); push('Address copied'); } });
+
+  // Bookmarks & history
+  handle('bm:add', () => runShortcut('bookmark'));
+  handle('bm:update', (b: { id: string; title: string; path: string; env: string; folder: string }) => {
+    const i = store.data.bookmarks.findIndex((x) => x.id === b.id);
+    if (i < 0) return;
+    if (!b.path.startsWith('/')) throw new Error('A bookmark path starts with /, e.g. /incident_list.do');
+    store.data.bookmarks[i] = { ...b, title: b.title.trim() || b.path, folder: b.folder.trim() };
+    store.save();
+    push();
+  });
+  handle('bm:open', async (id: string, newTab = false) => {
+    const b = store.data.bookmarks.find((x) => x.id === id);
+    if (!b) return;
+    const envId = b.env === '*' ? state.env : b.env;
+    const env = envById(envId);
+    if (!env) return;
+    await show('browser', env.id);
+    const url = env.url.replace(/\/$/, '') + b.path;
+    if (newTab) await tabs.newTab(env.id, url); else await tabs.go(env.id, url);
+    layout();
+    push();
+  });
+  handle('bm:menu', (id: string) => {
+    const b = store.data.bookmarks.find((x) => x.id === id);
+    if (!b) return;
+    Menu.buildFromTemplate([
+      { label: 'Open in new tab', click: () => void ipcInvoke('bm:open', id, true) },
+      { label: 'Open in', submenu: cfg.envs.map((e) => ({ label: e.id, click: () => void openInEnv(e.id, e.url + b.path) })) },
+      { type: 'separator' },
+      { label: 'Edit…', click: () => win.webContents.send('bm-edit', id) },
+      { label: 'Delete', click: () => { store.data.bookmarks = store.data.bookmarks.filter((x) => x.id !== id); store.save(); push(); } },
+    ]).popup({ window: win });
+  });
+  handle('bm:folder', (folder: string) => {
+    const items = store.data.bookmarks.filter((b) => b.folder === folder && (b.env === '*' || b.env === state.env));
+    Menu.buildFromTemplate(items.map((b) => ({ label: b.title, click: () => void ipcInvoke('bm:open', b.id, false) }))).popup({ window: win });
+  });
+  handle('history', (q: string) => {
+    const s = q.toLowerCase();
+    const seen = new Set<string>();
+    const out = [];
+    for (let i = store.data.history.length - 1; i >= 0 && out.length < 30; i--) {
+      const h = store.data.history[i];
+      const key = h.env + h.url;
+      if (seen.has(key) || !(`${h.title} ${h.url}`.toLowerCase().includes(s))) continue;
+      seen.add(key);
+      out.push(h);
+    }
+    return out;
+  });
+  handle('history:open', (envId: string, url: string) => openInEnv(envId, url));
+  handle('history:clear', () => { store.data.history = []; saveSoon(); push('History cleared'); });
+
+  // Side panel
+  handle('panel:toggle', (name: WebAppName) => {
+    const p = store.data.panel;
+    return setPanel(p.open && p.app === name ? { open: false } : { open: true, app: name });
+  });
+  handle('panel:close', () => setPanel({ open: false }));
+  handle('panel:full', async () => { const name = store.data.panel.app; await setPanel({ open: false }); await show(name); });
+  handle('panel:drag', (on: boolean) => { state.dragging = on; layout(); if (!on) { saveSoon(); push(); } });
+  handle('panel:resize', (w: number) => { store.data.panel.width = Math.round(w); if (!state.dragging) layout(); });
+  handle('panel:menu', () => {
+    const p = store.data.panel;
+    Menu.buildFromTemplate([
+      { label: 'Narrow', type: 'radio', checked: p.width <= 400, click: () => { store.data.panel.width = 380; layout(); push(); } },
+      { label: 'Medium', type: 'radio', checked: p.width > 400 && p.width <= 600, click: () => { store.data.panel.width = 520; layout(); push(); } },
+      { label: 'Wide', type: 'radio', checked: p.width > 600, click: () => { store.data.panel.width = 760; layout(); push(); } },
+      { type: 'separator' },
+      { label: 'Dock left', type: 'radio', checked: p.side === 'left', click: () => { store.data.panel.side = 'left'; layout(); push(); } },
+      { label: 'Dock right', type: 'radio', checked: p.side === 'right', click: () => { store.data.panel.side = 'right'; layout(); push(); } },
+      { type: 'separator' },
+      { label: 'Open full width', click: () => void ipcInvoke('panel:full') },
+      { label: 'Reload', click: () => appViews.get(p.app)?.webContents.reload() },
+      { label: 'Close panel', click: () => void setPanel({ open: false }) },
+    ]).popup({ window: win });
+  });
+  handle('app:nav', (name: WebAppName, what: 'back' | 'reload') => {
+    const wc = appViews.get(name)?.webContents;
+    if (what === 'back' && wc?.navigationHistory.canGoBack()) wc.navigationHistory.goBack();
+    if (what === 'reload') wc?.reload();
+  });
+
+  // Notifications
+  handle('notify:mute', (until: 'hour' | 'tomorrow' | null) => {
+    if (!until) store.data.notify.muteUntil = null;
+    else if (until === 'hour') store.data.notify.muteUntil = new Date(Date.now() + 3600_000).toISOString();
+    else { const d = new Date(); d.setDate(d.getDate() + 1); d.setHours(8, 0, 0, 0); store.data.notify.muteUntil = d.toISOString(); }
+    store.save();
+    push(until ? `Notifications muted until ${new Date(store.data.notify.muteUntil!).toLocaleString('en-AU', { weekday: 'short', hour: 'numeric', minute: '2-digit' })}` : 'Notifications on');
+  });
+  handle('notify:menu', () => {
+    const until = (w: 'hour' | 'tomorrow' | null) => () => void ipcInvoke('notify:mute', w);
+    Menu.buildFromTemplate([
+      ...(muted() ? [{ label: 'Turn notifications back on', click: until(null) }, { type: 'separator' as const }] : []),
+      { label: 'Mute for 1 hour', click: until('hour') },
+      { label: 'Mute until tomorrow 8 am', click: until('tomorrow') },
+      { type: 'separator' },
+      { label: 'Notification options…', click: () => { win.webContents.send('shortcut', 'options:notify'); void show('settings'); } },
+    ]).popup({ window: win });
+  });
+  handle('notify:test', (kind: NotifyKind) => notify(kind, 'Test notification', `This is how ${kind === 'jobs' ? 'job' : kind} alerts will look and sound.`) || push('That notification type is off (or muted)'));
+  ipcMain.handle('webapp:notify', (e, n: { title: string; body: string; tag: string }) => {
+    const name = [...appViews].find(([, v]) => v.webContents === e.sender)?.[0];
+    return name ? onWebAppNotification(name, n) : null;
+  });
+
+  // My work
+  handle('work:sync', () => sync());
+  handle('work:open', async (sysId: string, envId: string) => {
+    const job = allJobs().find((j) => j.sysId === sysId);
+    const env = envById(envId);
+    if (!job || !env) return;
+    await show('browser', env.id);
+    await tabs.newTab(env.id, `${env.url}/${job.table}.do?sys_id=${job.sysId}`);
+    layout();
+    push();
+  });
+  handle('work:analyse', (sysId: string, mode: PromptMode) => analyse(sysId, mode));
+
+  // Code search
+  handle('code:search', (term: string, includeInactive?: boolean) =>
+    withSn(cfg.codeSearchEnv, (sn) => searchCode(sn, term, includeInactive ?? cfg.codeSearchIncludeInactive, cfg.codeSearchUseIndex)));
+  handle('code:open', async (hit: Hit) => {
+    const env = envById(cfg.codeSearchEnv)!;
+    await show('browser', env.id);
+    await tabs.newTab(env.id, `${env.url}/${hit.table}.do?sys_id=${hit.sysId}`);
+    layout();
+    push();
+  });
+
+  // Today, to-dos, notes, timer
+  const save = () => { store.save(); push(); };
+  const jobOf = (sysId: string) => allJobs().find((j) => j.sysId === sysId);
+  handle('todo:add', (text: string, jobSysId?: string) => {
+    if (!text.trim()) return;
+    const j = jobSysId ? jobOf(jobSysId) : undefined;
+    store.data.todos.push({ id: newId(), text: text.trim(), jobSysId: j?.sysId, jobNumber: j?.number, done: false, created: new Date().toISOString() });
+    save();
+  });
+  handle('todo:toggle', (id: string) => {
+    const t = store.data.todos.find((x) => x.id === id);
+    if (t) { t.done = !t.done; t.doneAt = t.done ? new Date().toISOString() : undefined; }
+    if (t?.done) store.data.focus = store.data.focus.filter((f) => f !== `todo:${id}`);
+    save();
+  });
+  handle('todo:edit', (id: string, text: string) => {
+    const t = store.data.todos.find((x) => x.id === id);
+    if (t && text.trim()) { t.text = text.trim(); save(); }
+  });
+  handle('todo:move', (id: string, beforeId: string | null) => {
+    const list = store.data.todos;
+    const t = list.find((x) => x.id === id);
+    if (!t) return;
+    list.splice(list.indexOf(t), 1);
+    const i = beforeId ? list.findIndex((x) => x.id === beforeId) : -1;
+    if (i >= 0) list.splice(i, 0, t); else list.push(t);
+    save();
+  });
+  handle('todo:delete', (id: string) => {
+    store.data.todos = store.data.todos.filter((x) => x.id !== id);
+    store.data.focus = store.data.focus.filter((f) => f !== `todo:${id}`);
+    save();
+  });
+  handle('todo:clearDone', () => { store.data.todos = store.data.todos.filter((t) => !t.done); save(); });
+  handle('focus:toggle', (key: string) => {
+    const f = store.data.focus;
+    if (f.includes(key)) store.data.focus = f.filter((x) => x !== key);
+    else if (f.length < cfg.focusLimit) f.push(key);
+    else throw new Error(`Focus is limited to ${cfg.focusLimit} items (change it in Options › Today). Unstar one first.`);
+    save();
+  });
+  handle('timer:start', (sysId: string) => {
+    const j = jobOf(sysId);
+    if (!j) return;
+    stopTimer();
+    store.data.time.push({ jobSysId: j.sysId, jobNumber: j.number, start: new Date().toISOString() });
+    save();
+  });
+  handle('timer:stop', () => { stopTimer(); save(); });
+  handle('note:set', (sysId: string, text: string) => {
+    const j = jobOf(sysId);
+    const prev = store.data.notes[sysId];
+    if (!text.trim()) delete store.data.notes[sysId];
+    else store.data.notes[sysId] = { number: j?.number ?? prev?.number ?? '', title: j?.shortDescription ?? prev?.title ?? '', text, updated: new Date().toISOString() };
+    store.save(); // no push: the renderer already has the text, and a re-render would interrupt typing
+  });
+  handle('text', (kind: 'week' | 'wrap' | 'standup') => {
+    const now = new Date();
+    return kind === 'week' ? weekText(store.data, now, cfg.weekStartsOn) : kind === 'wrap' ? wrapText(store.data, state.jobs, now) : standupText(store.data, state.jobs, now, cfg.standupSkipWeekend);
+  });
+  handle('copy', (text: string) => { clipboard.writeText(text); push('Copied'); });
+
+  // Dev tools
+  handle('tools:changes', (envId: string, days: number) => withSn(envId, (sn, me) => myChanges(sn, me, days)));
+  handle('tools:logs', (envId: string, reset: boolean, filter: string) => withSn(envId, async (sn) => {
+    const key = `${envId}|${filter}`;
+    if (reset || !logSeen.has(key)) logSeen.set(key, new Set());
+    // First poll looks back further; later polls overlap a little and duplicates are dropped by sys_id.
+    const minutes = reset ? cfg.logMinutesBack : Math.max(2, Math.ceil((cfg.logPollSeconds * 3) / 60));
+    return { rows: await tailLogs(sn, minutes, filter, logSeen.get(key)!) };
+  }));
+  handle('tools:sets', (envId: string) => withSn(envId, (sn, me) => myUpdateSets(sn, me)));
+  handle('tools:preflight', (envId: string, setId: string) => withSn(envId, (sn, me) => preflight(sn, setId, me)));
+  handle('tools:releaseNotes', async (envId: string, setId: string, setName: string) =>
+    pasteToClaude(await withSn(envId, (sn) => releaseNotesPrompt(sn, setId, setName)), 'Release notes request'));
+  handle('tools:rest', (envId: string, method: string, reqPath: string, body: string) => withSn(envId, async (sn, _me, env) => {
+    if (env.prod && method !== 'GET') throw new Error('PROD is read-only here: GET requests only');
+    if (!reqPath.startsWith('/')) throw new Error('Path must start with /, e.g. /api/now/table/incident?sysparm_limit=1');
+    const r = await sn.request(method, reqPath, body);
+    if (r.status === 401) throw new AuthError(`401 from ${env.id}`);
+    let pretty = r.text;
+    try { pretty = JSON.stringify(JSON.parse(r.text), null, 2); } catch { /* not JSON */ }
+    return { status: r.status, ms: r.ms, body: pretty.length > 200_000 ? pretty.slice(0, 200_000) + '\n… (truncated)' : pretty };
+  }));
+  handle('tools:a11y', async () => {
+    const wc = tabs.activeWc(state.env);
+    if (!wc) throw new Error('Open an environment in the Browser first');
+    // Classic UI renders the page in the gsft_main iframe; the portal and workspaces use the main frame.
+    const frame = wc.mainFrame.framesInSubtree.find((f) => f.name === 'gsft_main') ?? wc.mainFrame;
+    const axe = fs.readFileSync(require.resolve('axe-core/axe.min.js'), 'utf8');
+    const result = await frame.executeJavaScript(`${axe};
+      axe.run(document, { runOnly: { type: 'tag', values: ['wcag2a', 'wcag2aa', 'wcag21a', 'wcag21aa', 'wcag22aa'] } })
+        .then((r) => ({ url: location.href, passes: r.passes.length, violations: r.violations.map((v) => ({
+          id: v.id, impact: v.impact, help: v.help, helpUrl: v.helpUrl, count: v.nodes.length,
+          targets: v.nodes.slice(0, 5).map((n) => n.target.join(' ')) })) }))`);
+    return { env: state.env, ...(result as object) };
+  });
+  handle('tools:atf', async (envId: string, suite: string) => {
+    const env = envById(envId);
+    if (!env) throw new Error('Unknown environment');
+    if (env.prod) throw new Error('ATF runs are blocked on PROD');
+    if (state.atf && !state.atf.result && !state.atf.error) throw new Error('An ATF run is already in progress');
+    if (!suite.trim()) throw new Error('Enter a test suite name or sys_id');
+    state.atf = { env: env.id, suite, pct: 0, status: 'Starting' };
+    push();
+    withSn(env.id, (sn) => runAtfSuite(sn, suite.trim(), (pct, status) => { state.atf = { ...state.atf!, pct, status }; push(); }, cfg.atfPollSeconds * 1000))
+      .then((result) => {
+        state.atf = { ...state.atf!, pct: 100, status: result.status, result: { ...result, url: result.url && env.url + result.url } };
+        notify('jobs', `ATF ${result.status}: ${suite}`, `${result.passed} passed, ${result.failed} failed, ${result.skipped} skipped`, () => { void show('tools'); });
+      })
+      .catch((e) => { state.atf = { ...state.atf!, error: (e as Error).message }; })
+      .finally(() => push());
+  });
+  handle('tools:slow', (envId: string) => withSn(envId, (sn, me) => slowTransactions(sn, me, cfg.slowHours, cfg.slowThresholdMs)));
+  handle('env:open', async (envId: string, p: string) => {
+    const env = envById(envId);
+    if (!env || !p.startsWith('/')) return;
+    await show('browser', env.id);
+    await tabs.newTab(env.id, env.url.replace(/\/$/, '') + p);
+    layout();
+    push();
+  });
+  handle('palette:sysid', async (envId: string, sysId: string) => {
+    const hit = await withSn(envId, (sn) => findSysId(sn, sysId));
+    if (!hit) throw new Error(`No record with that sys_id on ${envId}`);
+    const env = envById(envId)!;
+    await show('browser', env.id);
+    await tabs.newTab(env.id, `${env.url}/${hit.table}.do?sys_id=${sysId}`);
+    layout();
+    push();
+    return hit;
+  });
+  handle('palette:number', async (envId: string, number: string) => {
+    const env = envById(envId)!;
+    await show('browser', env.id);
+    await tabs.newTab(env.id, `${env.url}/text_search_exact_match.do?sysparm_search=${encodeURIComponent(number)}`);
+    layout();
+    push();
+  });
+  handle('tools:compare', async (table: string, name: string, envA: string, envB: string) => {
+    if (!COMPARE_FIELDS[table]) throw new Error(`Compare doesn't support ${table}`);
+    const [ra, rb] = await Promise.all([withSn(envA, (sn) => fetchForCompare(sn, table, name.trim())), withSn(envB, (sn) => fetchForCompare(sn, table, name.trim()))]);
+    const fields = COMPARE_FIELDS[table].map((f) => {
+      const av = ra?.fields[f] ?? '', bv = rb?.fields[f] ?? '';
+      return { field: f, same: av === bv, rows: av === bv ? [] : diffLines(av, bv) };
+    });
+    return { a: ra && { updatedOn: ra.updatedOn, updatedBy: ra.updatedBy }, b: rb && { updatedOn: rb.updatedOn, updatedBy: rb.updatedBy }, fields };
+  });
+  const upsert = <T extends { id: string }>(list: T[], item: T) => {
+    const i = item.id ? list.findIndex((x) => x.id === item.id) : -1;
+    if (i >= 0) list[i] = item; else list.push({ ...item, id: newId() });
+  };
+  handle('snip:save', (sn: { id: string; name: string; code: string }) => { upsert(store.data.snippets, sn); save(); });
+  handle('snip:delete', (id: string) => { store.data.snippets = store.data.snippets.filter((x) => x.id !== id); save(); });
+  handle('req:save', (r: any) => { upsert(store.data.requests, r); save(); });
+  handle('req:delete', (id: string) => { store.data.requests = store.data.requests.filter((x) => x.id !== id); save(); });
+  handle('rel:save', (r: any) => { upsert(store.data.releases, { created: new Date().toISOString(), ...r }); save(); });
+  handle('rel:delete', (id: string) => { store.data.releases = store.data.releases.filter((x) => x.id !== id); save(); });
+  handle('clone:set', (envId: string, next: string, last: string) => { store.data.clones[envId] = { next: next || undefined, last: last || undefined }; save(); });
+
+  // Options
+  handle('settings:set', (key: SettingKey, value: unknown) => {
+    (cfg as Record<string, unknown>)[key] = validate(key, value, cfg.envs.map((e) => e.id));
+    saveConfig(cfg);
+    applySetting(key);
+    const def = SCHEMA.flatMap((s) => s.items).find((d) => d.key === key);
+    push(def?.restart ? 'Saved. Restart the app for this to take effect.' : undefined);
+  });
+  handle('settings:reset', (keys: SettingKey[]) => {
+    for (const k of keys) { (cfg as Record<string, unknown>)[k] = structuredClone(DEFAULTS[k]); applySetting(k); }
+    saveConfig(cfg);
+    push('Reset to default');
+  });
+  handle('envs:save', (envs: Env[]) => {
+    cfg.envs = validateEnvs(envs);
+    const ids = cfg.envs.map((e) => e.id);
+    if (!ids.includes(cfg.workEnv)) cfg.workEnv = cfg.envs.find((e) => e.prod)?.id ?? ids[0];
+    if (!ids.includes(cfg.codeSearchEnv)) cfg.codeSearchEnv = cfg.envs.find((e) => !e.prod)?.id ?? ids[0];
+    if (!ids.includes(state.env)) state.env = ids[0];
+    saveConfig(cfg);
+    push('Environments saved. Restart the app so open tabs pick up the changes.');
+    win.webContents.send('envs', cfg.envs);
+  });
+  handle('selftest', () => runSelfTest());
+  handle('backup:export', async () => {
+    const r = await dialog.showSaveDialog(win, { defaultPath: path.join(app.getPath('documents'), `sn-dev-desktop-backup-${dayKey(new Date())}.json`), filters: [{ name: 'Backup', extensions: ['json'] }] });
+    if (r.canceled || !r.filePath) return;
+    exportBackup(r.filePath);
+    push(`Backup saved to ${r.filePath}`);
+  });
+  handle('backup:import', async () => {
+    const r = await dialog.showOpenDialog(win, { properties: ['openFile'], filters: [{ name: 'Backup', extensions: ['json'] }] });
+    if (r.canceled || !r.filePaths[0]) return;
+    importBackup(r.filePaths[0]);
+  });
+  handle('update:install', () => updater.install());
+  handle('update:check', () => updater.check());
+  handle('presence:set', (on: boolean) => { state.presence = on; push(); });
+  handle('open-config', () => shell.openPath(configPath()));
+  handle('pick-path', async (kind: 'folder' | 'file') => {
+    const r = await dialog.showOpenDialog(win, { properties: [kind === 'folder' ? 'openDirectory' : 'openFile'] });
+    return r.canceled ? null : r.filePaths[0];
+  });
+}
+
+/** Run one of our own IPC handlers from the main process (used by native menus). */
+function ipcInvoke(channel: string, ...args: unknown[]) {
+  const h = (ipcMain as unknown as { _invokeHandlers: Map<string, (e: unknown, ...a: unknown[]) => unknown> })._invokeHandlers?.get(channel);
+  return h ? h({}, ...args) : undefined;
+}
+
+// ---------- start ----------
+
+if (!app.requestSingleInstanceLock() && !isSmoke()) app.quit();
+app.on('second-instance', () => focusWindow());
+app.setAppUserModelId(APP_ID); // Windows only shows toasts for apps with an id
+
+app.whenReady().then(async () => {
+  cfg = loadConfig();
+  bw = new Bitwarden(cfg.bwPath);
+  store = new Store(path.join(app.getPath('userData'), 'local.json'));
+  if (!store.data.panel.width) store.data.panel.width = cfg.panelWidth;
+  compileShortcuts();
+  nativeTheme.themeSource = cfg.theme;
+  state.env = (cfg.defaultEnv && envById(cfg.defaultEnv) ? cfg.defaultEnv : cfg.envs[0].id);
+  state.section = cfg.startSection;
+  try {
+    const saved = JSON.parse(fs.readFileSync(jobsFile(), 'utf8'));
+    state.jobs = saved.jobs;
+    state.lastSync = saved.lastSync;
+  } catch { /* first run */ }
+
+  const wb = store.data.window;
+  win = new BrowserWindow({
+    width: wb?.width ?? 1440,
+    height: wb?.height ?? 900,
+    x: wb?.x,
+    y: wb?.y,
+    minWidth: 960,
+    minHeight: 600,
+    title: 'SN Dev Desktop',
+    backgroundColor: '#0f1115',
+    show: false,
+    icon: path.join(__dirname, 'renderer', 'icon.png'),
+    webPreferences: { preload: path.join(__dirname, 'preload.js'), spellcheck: cfg.spellcheck },
+  });
+  Menu.setApplicationMenu(null); // our own shortcuts; the default menu's Ctrl+R would reload the app UI
+  win.webContents.on('will-navigate', (e) => e.preventDefault()); // the app UI never navigates away
+  win.webContents.setWindowOpenHandler(({ url }) => { openExternal(url); return { action: 'deny' }; });
+  if (wb?.maximized) win.maximize();
+  const rememberWindow = () => {
+    if (win.isMinimized()) return;
+    const b = win.getNormalBounds();
+    store.data.window = { width: b.width, height: b.height, x: b.x, y: b.y, maximized: win.isMaximized() };
+    saveSoon();
+  };
+  win.on('resize', () => { layout(); rememberWindow(); });
+  win.on('move', rememberWindow);
+  win.on('focus', () => push());
+  win.on('close', (e) => {
+    if (cfg.closeToTray && !quitting && tray) { e.preventDefault(); win.hide(); }
+  });
+
+  tabs = new EnvTabs({
+    win, cfg, bw, push,
+    onShortcut: (s) => void runShortcut(s),
+    openExternal,
+    onHistory: (h) => {
+      const last = store.data.history[store.data.history.length - 1];
+      if (last && last.url === h.url && last.env === h.env) last.title = h.title;
+      else store.data.history.push(h);
+      saveSoon();
+    },
+    onSessionChange: saveSoon,
+    bookmark: addBookmark,
+    openInEnv: (envId, url) => void openInEnv(envId, url),
+    matchShortcut: (input) => matchShortcut({ ctrl: input.control || input.meta, shift: input.shift, alt: input.alt, code: input.code, key: input.key, type: input.type }),
+  });
+  if (cfg.restoreTabs) tabs.restore(store.data.session);
+
+  registerIpc();
+  await win.loadFile(path.join(__dirname, 'renderer', 'index.html'));
+  win.webContents.setZoomFactor(cfg.uiScale / 100);
+  const minimised = process.argv.includes('--minimised') || cfg.startMinimised;
+  if (!minimised || !cfg.closeToTray) { if (minimised) win.showInactive(); else win.show(); }
+  if (minimised && !cfg.closeToTray) win.minimize();
+  setupTray();
+  if (state.section === 'browser') await tabs.ensure(state.env);
+  layout();
+  push();
+  startTimers();
+  registerQuickAdd();
+  updater = startUpdater(cfg.updateRepo, (s) => { updateState = s; push(); });
+
+  // Mail and chat need to be loaded for their notifications to arrive.
+  if (cfg.loadAppsInBackground && !isSmoke()) {
+    setTimeout(() => {
+      if (cfg.notifyOutlook) appView('outlook');
+      if (cfg.notifyTeams || cfg.presenceKeepAlive) appView('teams');
+      layout();
+    }, 3000);
+  }
+
+  if (isSmoke()) {
+    require('./smoke-hook').run({
+      win, cfg, bw, state, store, tabs, appViews, smoke, unread, authBlocked,
+      show, sync, analyse, pasteToClaude, setPanel, appView, runSelfTest, exportBackup, importBackup, layout,
+    });
+  }
+});
+
+app.on('before-quit', () => { quitting = true; if (store && tabs) { store.data.session = tabs.toSession(); store.save(); } });
+app.on('will-quit', () => globalShortcut.unregisterAll());
+app.on('window-all-closed', () => app.quit());
+
+void partitionFor;

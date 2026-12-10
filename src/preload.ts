@@ -1,0 +1,31 @@
+import { contextBridge, ipcRenderer } from 'electron';
+
+// The app UI may only call these main-process handlers.
+const CHANNELS = new Set([
+  'init', 'show', 'overlay', 'dismiss', 'key',
+  'bw:unlock', 'bw:lock', 'bw:saveKey', 'bw:totp',
+  'tab:new', 'tab:select', 'tab:close', 'tab:menu', 'tab:move', 'tab:reopen', 'group:menu', 'group:update',
+  'nav', 'address', 'zoom', 'print', 'find', 'find:stop', 'downloads:menu', 'openIn', 'retryLogin', 'copyUrl',
+  'bm:add', 'bm:update', 'bm:open', 'bm:menu', 'bm:folder', 'history', 'history:open', 'history:clear',
+  'panel:toggle', 'panel:close', 'panel:full', 'panel:drag', 'panel:resize', 'panel:menu', 'app:nav',
+  'notify:mute', 'notify:test', 'notify:menu',
+  'work:sync', 'work:open', 'work:analyse', 'code:search', 'code:open',
+  'todo:add', 'todo:toggle', 'todo:edit', 'todo:move', 'todo:delete', 'todo:clearDone', 'focus:toggle',
+  'timer:start', 'timer:stop', 'note:set', 'text', 'copy',
+  'tools:changes', 'tools:logs', 'tools:sets', 'tools:preflight', 'tools:releaseNotes', 'tools:rest', 'tools:a11y',
+  'tools:atf', 'tools:slow', 'tools:compare', 'env:open', 'palette:sysid', 'palette:number',
+  'snip:save', 'snip:delete', 'req:save', 'req:delete', 'rel:save', 'rel:delete', 'clone:set',
+  'settings:set', 'settings:reset', 'envs:save', 'selftest', 'backup:export', 'backup:import',
+  'update:install', 'update:check', 'presence:set', 'open-config', 'pick-path',
+]);
+const EVENTS = new Set(['state', 'found', 'shortcut', 'quickadd', 'sound', 'panel-width', 'group-rename', 'bm-edit', 'select-job', 'envs']);
+
+contextBridge.exposeInMainWorld('sndd', {
+  call: (channel: string, ...args: unknown[]) => {
+    if (!CHANNELS.has(channel)) return Promise.reject(new Error(`Not allowed: ${channel}`));
+    return ipcRenderer.invoke(channel, ...args);
+  },
+  on: (event: string, cb: (payload: unknown) => void) => {
+    if (EVENTS.has(event)) ipcRenderer.on(event, (_e, payload) => cb(payload));
+  },
+});

@@ -1,0 +1,332 @@
+// Test-only: loaded when SNDD_SMOKE is set (a folder for results). Drives the app end to end against test/fake-sn.js.
+// Not shipped in the installer (excluded in package.json).
+import fs from 'fs';
+import path from 'path';
+import { app } from 'electron';
+
+const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
+
+async function until<T>(fn: () => Promise<T> | T, ms = 10000): Promise<T | null> {
+  const end = Date.now() + ms;
+  while (Date.now() < end) {
+    try {
+      const v = await fn();
+      if (v) return v;
+    } catch { /* not ready */ }
+    await sleep(150);
+  }
+  return null;
+}
+
+export async function run(ctx: any) {
+  const out = process.env.SNDD_SMOKE!;
+  const base = process.env.SNDD_FAKE_BASE!;
+  fs.mkdirSync(out, { recursive: true });
+  const r: Record<string, unknown> = {};
+  const ui = (js: string) => ctx.win.webContents.executeJavaScript(js);
+  // Calls a main-process handler through the app UI's own bridge, exactly as a click would.
+  const call = (ch: string, ...args: unknown[]) => ui(`sndd.call(${JSON.stringify(ch)}, ...${JSON.stringify(args)})`);
+  const tryCall = (ch: string, ...args: unknown[]) => ui(`sndd.call(${JSON.stringify(ch)}, ...${JSON.stringify(args)}).then((v) => ({ ok: v }), (e) => ({ error: String(e.message) }))`);
+  const shot = async (name: string, wc = ctx.win.webContents) => fs.writeFileSync(path.join(out, `${name}.png`), (await wc.capturePage()).toPNG());
+  const step = async (name: string, fn: () => Promise<unknown>) => {
+    try { r[name] = await fn(); } catch (e) { r[name] = { error: (e as Error).message }; }
+  };
+  const wcOf = (env: string) => ctx.tabs.activeWc(env);
+
+  await sleep(600);
+  await shot('01-today-locked');
+
+  // ----- Bitwarden + sync -----
+  await step('wrongPassword', async () => {
+    try { await ctx.bw.unlock('nope'); return 'unlocked?!'; } catch (e) { return (e as Error).message; }
+  });
+  await step('unlock', async () => { await call('bw:unlock', 'master'); return ctx.bw.unlocked; });
+  await until(() => ctx.state.lastSync && !ctx.state.syncing);
+  await step('sync', async () => ({ error: ctx.state.syncError, jobs: ctx.state.jobs.map((j: any) => ({ number: j.number, vars: j.vars.length, notes: j.notes.length, atts: j.attachments })) }));
+  await ctx.show('today');
+  await sleep(400);
+  await shot('02-today-synced');
+  await ctx.show('work');
+  await sleep(300);
+  await shot('03-work');
+
+  // ----- browser: login, navigation lock, PROD guard -----
+  await step('devLogin', async () => {
+    await call('show', 'browser', 'DEV');
+    return until(() => wcOf('DEV')?.getURL().endsWith('/dev/home') && wcOf('DEV').getURL());
+  });
+  await step('navLock', async () => {
+    const wc = wcOf('DEV');
+    await wc.executeJavaScript(`document.getElementById('ext').click()`);
+    await sleep(800);
+    return { stayed: wc.getURL().startsWith(base), external: ctx.smoke.external.some((u: string) => u.includes('localhost') && u.includes('/evil/')) };
+  });
+  await step('loginFailurePauses', async () => {
+    await call('show', 'browser', 'TEST');
+    await until(() => ctx.tabs.autofillPaused.has('TEST'), 8000);
+    await sleep(1500); // make sure it doesn't try again
+    return { paused: ctx.tabs.autofillPaused.has('TEST') };
+  });
+  await step('prodGuard', async () => {
+    await call('show', 'browser', 'PROD');
+    return until(() => wcOf('PROD')?.executeJavaScript('!!(window.gsftSubmit && window.gsftSubmit.__sndd)'));
+  });
+  await shot('04-browser-prod');
+
+  // ----- 401 guard -----
+  await step('authGuard', async () => {
+    const first = await tryCall('tools:changes', 'TEST', 7);
+    const second = await tryCall('tools:changes', 'TEST', 7);
+    return { first: first.error, second: second.error, blocked: ctx.authBlocked.has('TEST') };
+  });
+
+  // ----- tabs, groups, address bar, bookmarks, history -----
+  await step('tabs', async () => {
+    await call('show', 'browser', 'DEV');
+    await call('tab:new', 'DEV', `${base}/dev/incident_list.do`);
+    await call('tab:new', 'DEV', `${base}/dev/sys_script_include_list.do`);
+    const list = () => ctx.tabs.forEnv('DEV');
+    const [a, b, c] = list();
+    ctx.tabs.newGroup(b.id, 'Allowance');
+    ctx.tabs.setGroup(c.id, b.groupId);
+    ctx.tabs.pin(a.id, true);
+    const grouped = list().filter((t: any) => t.groupId).length;
+    ctx.tabs.move(c.id, b.id);
+    const order = list().map((t: any) => t.id === c.id ? 'c' : t.id === b.id ? 'b' : 'a').join('');
+    await call('tab:close', c.id);
+    const afterClose = list().length;
+    await call('tab:reopen');
+    return { grouped, order, afterClose, afterReopen: list().length, pinnedFirst: list()[0].pinned, groupKept: list().some((t: any) => t.url.includes('sys_script_include_list')) };
+  });
+  await step('address', async () => {
+    await call('address', 'incident.list');
+    const list = await until(() => wcOf('DEV').getURL().includes('/incident_list.do') && wcOf('DEV').getURL());
+    await call('address', 'INC0231455');
+    const num = await until(() => wcOf('DEV').getURL().includes('text_search_exact_match.do?sysparm_search=INC0231455') && wcOf('DEV').getURL());
+    await call('address', '0123456789abcdef0123456789abcdef');
+    const sys = await until(() => wcOf('DEV').getURL().includes('sys_script_include.do?sys_id=0123456789abcdef0123456789abcdef') && wcOf('DEV').getURL());
+    return { list: !!list, num: !!num, sys: !!sys };
+  });
+  await step('bookmarks', async () => {
+    await call('bm:add');
+    await call('bm:add'); // second time is a no-op
+    const b = ctx.store.data.bookmarks[0];
+    await call('bm:update', { ...b, title: 'My scripts', folder: 'Dev' });
+    return ctx.store.data.bookmarks.map((x: any) => `${x.title}|${x.env}|${x.folder}|${x.path.startsWith('/')}`);
+  });
+  await step('history', async () => (await call('history', 'Fake')).length > 0 || (await call('history', 'dev')).length > 0);
+  await step('openIn', async () => {
+    await call('openIn', 'PROD');
+    return until(() => wcOf('PROD')?.getURL().includes('/prod/'));
+  });
+  await call('show', 'browser', 'DEV');
+  await sleep(500);
+  await shot('05-browser-tabs');
+  await step('session', async () => {
+    await sleep(1300); // debounced save
+    const saved = JSON.parse(fs.readFileSync(path.join(app.getPath('userData'), 'local.json'), 'utf8')).session;
+    return { tabs: saved.tabs.length, groups: saved.groups.length };
+  });
+  await step('unloadIdle', async () => {
+    const n = ctx.tabs.unloadIdle(1e-9, ctx.tabs.activeView('DEV'));
+    const asleep = ctx.tabs.tabs.filter((t: any) => !t.view).length;
+    const t = ctx.tabs.tabs.find((x: any) => !x.view && x.env === 'DEV');
+    if (t) await call('tab:select', t.id);
+    return { unloaded: n, asleep, reloaded: !!(t && t.view) };
+  });
+
+  // ----- code search, Claude, panel, notifications -----
+  await step('codeSearch', async () => {
+    const api = await call('code:search', 'getCostCentre');
+    await fetch(`${base}/test-no-codesearch`);
+    const scan = await call('code:search', 'getCostCentre');
+    return { apiMethod: api.method, apiHits: api.hits.length, scanMethod: scan.method, scanHits: scan.hits.map((h: any) => `${h.label}:${h.name}:${h.line}`) };
+  });
+  await step('analyse', async () => {
+    const res = await call('work:analyse', 't1', 'tests');
+    const wc = ctx.appViews.get('claude').webContents;
+    const text = await until(() => wc.executeJavaScript(`document.getElementById('composer').innerText`), 5000);
+    return { res, text };
+  });
+  await sleep(300);
+  await shot('06-claude-panel');
+  await step('claudeWrongHost', async () => {
+    ctx.cfg.claudeProjectUrl = `${base}/claude-redirect?to=${encodeURIComponent(base.replace('127.0.0.1', 'localhost') + '/claude')}`;
+    const res = await call('work:analyse', 't1', 'analyse');
+    ctx.cfg.claudeProjectUrl = `${base}/claude`;
+    return res;
+  });
+  await step('notifications', async () => {
+    await call('panel:close');
+    ctx.appView('outlook'); // loaded in the background, not visible
+    await until(() => ctx.smoke.notifications.some((n: any) => n.kind === 'outlook'), 5000);
+    const outlook = ctx.smoke.notifications.find((n: any) => n.kind === 'outlook');
+    const badge = await until(() => ctx.unread.outlook === 3 && 3, 3000);
+    return { outlook, sound: ctx.smoke.sounds.includes('chime'), badge };
+  });
+  await step('notificationClick', async () => {
+    // Clicking the alert opens Outlook in the panel and passes the click to the page.
+    await ctx.setPanel({ open: true, app: 'outlook' });
+    const wc = ctx.appViews.get('outlook').webContents;
+    const id = await wc.executeJavaScript(`[...(window.__snddLive||[])].length`).catch(() => 0);
+    void id;
+    wc.send('webapp:click', 'nonexistent'); // must not throw
+    return ctx.store.data.panel.open && ctx.store.data.panel.app === 'outlook';
+  });
+  await step('teamsPanel', async () => {
+    await call('panel:toggle', 'teams');
+    await until(() => ctx.unread.teams === 3, 4000);
+    const v = ctx.appViews.get('teams');
+    const b = v.getBounds();
+    const [w] = ctx.win.getContentSize();
+    return { open: ctx.store.data.panel.open, app: ctx.store.data.panel.app, rightEdge: b.x + b.width === w, width: b.width, badge: ctx.unread.teams };
+  });
+  await call('show', 'today');
+  await sleep(400);
+  await shot('07-today-with-teams-panel');
+  await step('panelResizeSide', async () => {
+    await call('panel:drag', true);
+    await call('panel:resize', 700);
+    await call('panel:drag', false);
+    ctx.store.data.panel.side = 'left';
+    ctx.layout();
+    const b = ctx.appViews.get('teams').getBounds();
+    ctx.store.data.panel.side = 'right';
+    ctx.layout();
+    return { width: ctx.store.data.panel.width, leftX: b.x };
+  });
+  await step('mute', async () => {
+    const before = ctx.smoke.notifications.length;
+    await call('notify:mute', 'hour');
+    await call('notify:test', 'jobs');
+    const suppressed = ctx.smoke.notifications.length === before;
+    await call('notify:mute', null);
+    await call('notify:test', 'jobs');
+    return { suppressed, afterUnmute: ctx.smoke.notifications.length === before + 1 };
+  });
+  await call('panel:close');
+
+  // ----- Today, to-dos, timer, notes, closed jobs -----
+  await step('todos', async () => {
+    await call('todo:add', 'Chase analyst about cost centre', 't1');
+    await call('todo:add', 'Retest contractor visibility', 'i1');
+    await call('todo:add', 'Book leave');
+    const ids = ctx.store.data.todos.map((t: any) => t.id);
+    await call('todo:move', ids[2], ids[0]);
+    await call('todo:edit', ids[2], 'Book annual leave');
+    return ctx.store.data.todos.map((t: any) => `${t.text}|${t.jobNumber ?? ''}`);
+  });
+  await step('focus', async () => {
+    const t = ctx.store.data.todos[0].id;
+    await call('focus:toggle', 'job:t1');
+    await call('focus:toggle', `todo:${t}`);
+    await call('focus:toggle', 'job:i1');
+    const fourth = (await tryCall('focus:toggle', 'job:q1')).error ? 'blocked' : 'allowed';
+    return { focus: ctx.store.data.focus.length, fourth };
+  });
+  await step('timer', async () => {
+    await call('timer:start', 't1');
+    await sleep(1100);
+    await call('timer:start', 'i1');
+    await sleep(200);
+    return ctx.store.data.time.map((e: any) => `${e.jobNumber}:${e.end ? 'stopped' : 'running'}`);
+  });
+  await step('note', async () => { await call('note:set', 't1', 'Decided: reference qualifier on HR profile.'); return ctx.store.data.notes.t1?.number; });
+  await step('texts', async () => ({ standup: await call('text', 'standup'), wrap: await call('text', 'wrap'), week: await call('text', 'week') }));
+  await call('show', 'today');
+  await sleep(400);
+  await shot('08-today-full');
+  await step('closedJob', async () => {
+    await fetch(`${base}/test-drop-incident`);
+    await ctx.sync();
+    return {
+      closed: ctx.store.data.closed.map((c: any) => c.number),
+      todo: ctx.store.data.todos.find((t: any) => t.jobSysId === 'i1')?.done,
+      timerStopped: ctx.store.data.time.every((e: any) => e.end),
+      focusDropped: !ctx.store.data.focus.includes('job:i1'),
+    };
+  });
+
+  // ----- dev tools -----
+  await step('changes', async () => (await call('tools:changes', 'DEV', 7)).map((g: any) => `${g.updateSet}:${g.isDefault}:${g.items.length}`));
+  await step('logs', async () => {
+    const first = await call('tools:logs', 'DEV', true, '');
+    const next = await call('tools:logs', 'DEV', false, '');
+    return { first: first.rows.map((x: any) => x.level), next: next.rows.length };
+  });
+  await step('slow', async () => (await call('tools:slow', 'DEV')).map((x: any) => x.ms));
+  await step('preflight', async () => {
+    const sets = await call('tools:sets', 'DEV');
+    const pf = await call('tools:preflight', 'DEV', 'us1');
+    return { sets: sets.map((x: any) => x.name), count: pf.count, collisions: pf.collisions.map((c: any) => c.by), inDefault: pf.inDefault.length };
+  });
+  await step('rest', async () => {
+    const get = await call('tools:rest', 'PROD', 'GET', '/api/now/table/incident?sysparm_limit=1', '');
+    const post = await tryCall('tools:rest', 'PROD', 'POST', '/api/now/table/incident', '{}');
+    return { status: get.status, pretty: get.body.includes('\n  '), post: post.error };
+  });
+  await step('a11y', async () => { await call('show', 'browser', 'DEV'); return (await call('tools:a11y')).violations.map((v: any) => v.id); });
+  await step('atf', async () => {
+    ctx.cfg.atfPollSeconds = 0.1;
+    await call('tools:atf', 'DEV', 'Allowance suite');
+    const prod = await tryCall('tools:atf', 'PROD', 'x');
+    const done = await until(() => ctx.state.atf?.result, 5000);
+    return { done, prodBlocked: !!prod.error };
+  });
+  await step('compare', async () => (await call('tools:compare', 'sys_script_include', 'AllowanceUtils', 'DEV', 'PROD')).fields.filter((f: any) => !f.same).map((f: any) => f.field));
+  await step('snippetsReleasesClones', async () => {
+    await call('snip:save', { id: '', name: 'GlideAjax', code: "var ga = new GlideAjax('X');" });
+    await call('snip:save', { ...ctx.store.data.snippets[0], name: 'GlideAjax call' });
+    await call('rel:save', { id: '', updateSet: 'STRY0042 Allowance', envs: {}, checks: {} });
+    await call('clone:set', 'DEV', new Date(Date.now() + 5 * 86400_000).toISOString().slice(0, 10), '');
+    return { snippets: ctx.store.data.snippets.map((x: any) => x.name), releases: ctx.store.data.releases.length };
+  });
+  await step('palette', async () => {
+    await call('show', 'today');
+    return ui(`paletteItems('INC0231455').map((i) => i.label).slice(0, 4)`);
+  });
+  await ui('openPalette()');
+  await ui(`(() => { const i = document.getElementById('paletteinput'); i.value = 'allow'; i.dispatchEvent(new Event('input')); })()`);
+  await sleep(400);
+  await shot('09-palette');
+  await ui(`document.getElementById('palette').close()`);
+
+  // ----- options, self-test, backup -----
+  await step('settings', async () => {
+    await call('settings:set', 'theme', 'light');
+    const bad = await tryCall('settings:set', 'syncMinutes', 'lots');
+    await call('settings:set', 'syncMinutes', 999); // clamped to the max
+    await call('settings:set', 'shortcuts', { ...ctx.cfg.shortcuts, palette: 'Ctrl+Shift+P' });
+    const badShortcut = await tryCall('settings:set', 'shortcuts', { ...ctx.cfg.shortcuts, palette: 'P' });
+    const file = JSON.parse(fs.readFileSync(process.env.SNDD_CONFIG!, 'utf8'));
+    return { theme: ctx.cfg.theme, bad: bad.error, clamped: ctx.cfg.syncMinutes, palette: ctx.cfg.shortcuts.palette, badShortcut: !!badShortcut.error, saved: file.theme === 'light' && file.syncMinutes === 60 };
+  });
+  await step('envValidation', async () => (await tryCall('envs:save', [{ id: 'bad id!', url: 'nope', color: 'red' }])).error);
+  await call('show', 'settings');
+  await sleep(500);
+  await shot('10-options-light');
+  await ui(`UI.optionsSection = 'shortcuts'; render(true)`);
+  await sleep(300);
+  await shot('11-options-shortcuts');
+  await call('settings:reset', ['theme', 'syncMinutes', 'shortcuts']);
+  await step('selftest', async () => {
+    await ctx.runSelfTest();
+    return ctx.state.selfTest.results.map((x: any) => `${x.env}:${x.checks.filter((c: any) => c.ok === false).length}`);
+  });
+  await ui(`UI.optionsSection = 'selftest'; render(true)`);
+  await sleep(300);
+  await shot('12-selftest');
+  await step('backup', async () => {
+    const file = path.join(out, 'backup.json');
+    ctx.exportBackup(file);
+    const before = ctx.store.data.todos.length;
+    ctx.store.data.todos = ctx.store.data.todos.slice(1);
+    const added = ctx.importBackup(file);
+    const again = ctx.importBackup(file); // nothing new the second time
+    return { before, after: ctx.store.data.todos.length, added, again };
+  });
+
+  await step('lock', async () => { await call('bw:lock'); return ctx.bw.unlocked; });
+  fs.writeFileSync(path.join(out, 'results.json'), JSON.stringify({ ...r, smoke: ctx.smoke }, null, 2));
+  app.quit();
+}

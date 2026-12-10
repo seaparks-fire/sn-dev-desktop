@@ -1,0 +1,608 @@
+// Browser tabs for the ServiceNow environments: several per env, each env in its own session, with
+// groups, pinning, history, session restore, a right-click menu, downloads and find.
+import fs from 'fs';
+import path from 'path';
+import { BrowserWindow, WebContentsView, Menu, MenuItemConstructorOptions, clipboard, session, shell, app } from 'electron';
+import type { Config, Env } from './config';
+import type { Bitwarden } from './bitwarden';
+import type { Session, TabGroup, SavedTab, HistoryItem } from './store';
+import { loginScript, PROD_GUARD } from './inject';
+import { newId } from './store';
+import { GROUP_COLORS } from './address';
+
+export interface Tab {
+  id: string;
+  env: string;
+  view: WebContentsView | null; // null = unloaded to save memory; recreated on select
+  title: string;
+  url: string;
+  lastUsed: number;
+  groupId?: string;
+  pinned?: boolean;
+  zoom: number; // Chromium zoom level, 0 = 100%
+  loading: boolean;
+}
+
+export interface Download { id: string; file: string; path: string; state: 'progressing' | 'completed' | 'cancelled' | 'interrupted'; received: number; total: number; at: string }
+
+/** Actions the tab views can ask the app to run (see settings.SHORTCUT_ACTIONS), plus Ctrl+1..9. */
+export type Shortcut = string;
+
+interface Deps {
+  win: BrowserWindow;
+  cfg: Config;
+  bw: Bitwarden;
+  push: (message?: string) => void;
+  onShortcut: (s: Shortcut) => void;
+  openExternal: (url: string) => void;
+  onHistory: (h: HistoryItem) => void;
+  onSessionChange: () => void;
+  bookmark: (envId: string, url: string, title: string) => void;
+  openInEnv: (envId: string, url: string) => void;
+  matchShortcut: (input: Electron.Input) => string | null;
+}
+
+export class EnvTabs {
+  tabs: Tab[] = [];
+  groups: TabGroup[] = [];
+  active = new Map<string, string>(); // env id -> tab id
+  extStatus = new Map<string, string>();
+  downloads: Download[] = [];
+  /** Envs where auto-login stopped after a failed attempt; cleared by Retry or unlocking again. */
+  autofillPaused = new Set<string>();
+  private closed: SavedTab[] = [];
+  private loginAttempt = new Map<string, number>(); // tab id -> time we submitted the login form
+  private sessionsReady = new Set<string>();
+
+  constructor(private d: Deps) {}
+
+  private env(id: string): Env {
+    return this.d.cfg.envs.find((e) => e.id === id)!;
+  }
+
+  allowedHost(env: Env, url: string): boolean {
+    try {
+      const u = new URL(url);
+      if (u.protocol === 'about:' || u.protocol === 'data:' || u.protocol === 'blob:') return true;
+      return u.host === new URL(env.url).host || (env.allowHosts ?? []).includes(u.host);
+    } catch {
+      return false;
+    }
+  }
+
+  // ---------- queries ----------
+
+  /** Tabs of one env in display order: pinned first, then the rest. */
+  forEnv(envId: string) {
+    const ts = this.tabs.filter((t) => t.env === envId);
+    return [...ts.filter((t) => t.pinned), ...ts.filter((t) => !t.pinned)];
+  }
+
+  activeTab(envId: string): Tab | undefined {
+    return this.tabs.find((t) => t.id === this.active.get(envId));
+  }
+
+  activeView(envId: string): WebContentsView | undefined {
+    return this.activeTab(envId)?.view ?? undefined;
+  }
+
+  views(): WebContentsView[] {
+    return this.tabs.map((t) => t.view).filter((v): v is WebContentsView => !!v);
+  }
+
+  byId(id: string) {
+    return this.tabs.find((t) => t.id === id);
+  }
+
+  summary(envId: string) {
+    const tab = this.activeTab(envId);
+    const wc = tab?.view?.webContents;
+    return {
+      tabs: this.forEnv(envId).map((t) => ({ id: t.id, title: t.title, url: t.url, active: tab?.id === t.id, unloaded: !t.view, groupId: t.groupId ?? null, pinned: !!t.pinned, loading: t.loading })),
+      groups: this.groups.filter((g) => g.env === envId).map((g) => ({ ...g, hex: GROUP_COLORS[g.color] ?? g.color })),
+      url: tab?.url ?? '',
+      canBack: !!wc?.navigationHistory.canGoBack(),
+      canForward: !!wc?.navigationHistory.canGoForward(),
+      zoom: tab ? Math.round(Math.pow(1.2, tab.zoom) * 100) : 100,
+      closedCount: this.closed.filter((c) => c.env === envId).length,
+    };
+  }
+
+  // ---------- lifecycle ----------
+
+  /** The env's active tab, created (or reloaded) if needed. */
+  async ensure(envId: string): Promise<Tab> {
+    const t = this.activeTab(envId);
+    if (t) {
+      await this.load(t);
+      return t;
+    }
+    return this.newTab(envId);
+  }
+
+  async newTab(envId: string, url?: string, opts: { after?: string; background?: boolean; groupId?: string } = {}): Promise<Tab> {
+    const env = this.env(envId);
+    const tab: Tab = { id: newId(), env: env.id, view: null, title: env.id, url: url ?? env.url, lastUsed: Date.now(), zoom: 0, loading: true, groupId: opts.groupId };
+    const i = opts.after ? this.tabs.findIndex((t) => t.id === opts.after) : -1;
+    if (i >= 0) {
+      tab.groupId ??= this.tabs[i].groupId;
+      this.tabs.splice(i + 1, 0, tab);
+    } else this.tabs.push(tab);
+    if (!opts.background || !this.active.get(env.id)) this.active.set(env.id, tab.id);
+    if (!opts.background) await this.load(tab);
+    this.d.onSessionChange();
+    return tab;
+  }
+
+  async select(tabId: string) {
+    const t = this.byId(tabId);
+    if (!t) return;
+    this.active.set(t.env, t.id);
+    t.lastUsed = Date.now();
+    await this.load(t);
+    this.d.onSessionChange();
+  }
+
+  /** Ctrl+Tab / Ctrl+1..9 within the current env. */
+  cycle(envId: string, dir: 1 | -1) {
+    const ts = this.forEnv(envId).filter((t) => !this.collapsed(t));
+    if (!ts.length) return;
+    const i = ts.findIndex((t) => t.id === this.active.get(envId));
+    return this.select(ts[(i + dir + ts.length) % ts.length].id);
+  }
+
+  selectIndex(envId: string, n: number) {
+    const ts = this.forEnv(envId);
+    const t = n === 9 ? ts[ts.length - 1] : ts[n - 1];
+    if (t) return this.select(t.id);
+  }
+
+  private collapsed(t: Tab) {
+    return !!t.groupId && !!this.groups.find((g) => g.id === t.groupId)?.collapsed && this.active.get(t.env) !== t.id;
+  }
+
+  close(tabId: string) {
+    const t = this.byId(tabId);
+    if (!t) return;
+    const order = this.forEnv(t.env);
+    const pos = order.indexOf(t);
+    this.closed.push(this.save(t));
+    this.closed = this.closed.slice(-25);
+    this.destroyView(t);
+    this.tabs = this.tabs.filter((x) => x !== t);
+    if (this.active.get(t.env) === t.id) {
+      const rest = this.forEnv(t.env);
+      if (rest.length) this.active.set(t.env, rest[Math.min(pos, rest.length - 1)].id);
+      else this.active.delete(t.env);
+    }
+    this.dropEmptyGroups();
+    this.d.onSessionChange();
+  }
+
+  closeOthers(tabId: string) {
+    const t = this.byId(tabId);
+    if (t) for (const x of this.forEnv(t.env)) if (x !== t && !x.pinned) this.close(x.id);
+  }
+
+  closeRight(tabId: string) {
+    const t = this.byId(tabId);
+    if (!t) return;
+    const order = this.forEnv(t.env);
+    for (const x of order.slice(order.indexOf(t) + 1)) if (!x.pinned) this.close(x.id);
+  }
+
+  async reopenClosed(envId?: string) {
+    const i = envId ? this.closed.map((c) => c.env).lastIndexOf(envId) : this.closed.length - 1;
+    if (i < 0) return;
+    const [s] = this.closed.splice(i, 1);
+    const t = await this.newTab(s.env, s.url, { groupId: this.groups.some((g) => g.id === s.groupId) ? s.groupId : undefined });
+    t.pinned = s.pinned;
+    t.zoom = s.zoom ?? 0;
+    t.view?.webContents.setZoomLevel(t.zoom);
+    return t;
+  }
+
+  duplicate(tabId: string) {
+    const t = this.byId(tabId);
+    if (t) return this.newTab(t.env, t.view?.webContents.getURL() || t.url, { after: t.id });
+  }
+
+  pin(tabId: string, on: boolean) {
+    const t = this.byId(tabId);
+    if (!t) return;
+    t.pinned = on;
+    if (on) t.groupId = undefined;
+    this.dropEmptyGroups();
+    this.d.onSessionChange();
+  }
+
+  /** Drag-and-drop: put tabId before beforeId (or at the end of its env when beforeId is null). */
+  move(tabId: string, beforeId: string | null) {
+    const t = this.byId(tabId);
+    if (!t || t.id === beforeId) return;
+    this.tabs = this.tabs.filter((x) => x !== t);
+    const before = beforeId ? this.byId(beforeId) : undefined;
+    if (before && before.env === t.env) {
+      this.tabs.splice(this.tabs.indexOf(before), 0, t);
+      t.pinned = before.pinned;
+      // Dropping inside a group joins it; dropping elsewhere leaves it.
+      t.groupId = before.groupId;
+    } else this.tabs.push(t);
+    this.dropEmptyGroups();
+    this.d.onSessionChange();
+  }
+
+  // ---------- groups ----------
+
+  newGroup(tabId: string, name = '', color?: string) {
+    const t = this.byId(tabId);
+    if (!t) return;
+    const used = new Set(this.groups.filter((g) => g.env === t.env).map((g) => g.color));
+    const g: TabGroup = { id: newId(), env: t.env, name, color: color ?? Object.keys(GROUP_COLORS).find((c) => !used.has(c)) ?? 'grey', collapsed: false };
+    this.groups.push(g);
+    t.groupId = g.id;
+    t.pinned = false;
+    this.d.onSessionChange();
+    return g;
+  }
+
+  setGroup(tabId: string, groupId: string | null) {
+    const t = this.byId(tabId);
+    if (!t) return;
+    t.groupId = groupId ?? undefined;
+    if (groupId) {
+      t.pinned = false;
+      // Keep a group's tabs together: move the tab after the group's last tab.
+      const members = this.forEnv(t.env).filter((x) => x.groupId === groupId && x !== t);
+      if (members.length) {
+        this.tabs = this.tabs.filter((x) => x !== t);
+        this.tabs.splice(this.tabs.indexOf(members[members.length - 1]) + 1, 0, t);
+      }
+    }
+    this.dropEmptyGroups();
+    this.d.onSessionChange();
+  }
+
+  updateGroup(groupId: string, patch: Partial<Pick<TabGroup, 'name' | 'color' | 'collapsed'>>) {
+    const g = this.groups.find((x) => x.id === groupId);
+    if (!g) return;
+    Object.assign(g, patch);
+    // Collapsing the group that holds the active tab moves you to the next visible tab.
+    if (patch.collapsed) {
+      const act = this.activeTab(g.env);
+      if (act?.groupId === g.id) {
+        const next = this.forEnv(g.env).find((t) => t.groupId !== g.id);
+        if (next) void this.select(next.id);
+      }
+    }
+    this.d.onSessionChange();
+  }
+
+  ungroup(groupId: string) {
+    for (const t of this.tabs) if (t.groupId === groupId) t.groupId = undefined;
+    this.groups = this.groups.filter((g) => g.id !== groupId);
+    this.d.onSessionChange();
+  }
+
+  closeGroup(groupId: string) {
+    for (const t of this.tabs.filter((x) => x.groupId === groupId)) this.close(t.id);
+    this.groups = this.groups.filter((g) => g.id !== groupId);
+    this.d.onSessionChange();
+  }
+
+  private dropEmptyGroups() {
+    this.groups = this.groups.filter((g) => this.tabs.some((t) => t.groupId === g.id));
+  }
+
+  // ---------- navigation ----------
+
+  /** After closing a tab: load whichever tab is now active, if any are left. */
+  async ensureIfAny(envId: string) {
+    const t = this.activeTab(envId);
+    if (t) await this.load(t);
+  }
+
+  activeWc(envId: string) {
+    return this.activeTab(envId)?.view?.webContents;
+  }
+
+  async go(envId: string, url: string) {
+    const t = await this.ensure(envId);
+    await t.view!.webContents.loadURL(url).catch(() => undefined);
+  }
+
+  zoom(envId: string, how: 'in' | 'out' | 'reset') {
+    const t = this.activeTab(envId);
+    if (!t?.view) return;
+    t.zoom = how === 'reset' ? 0 : Math.max(-3, Math.min(5, t.zoom + (how === 'in' ? 0.5 : -0.5)));
+    t.view.webContents.setZoomLevel(t.zoom);
+    this.d.onSessionChange();
+  }
+
+  // ---------- memory ----------
+
+  /** Unload tabs not used for a while. They keep their place and reopen (still logged in) when selected. */
+  unloadIdle(minutes: number, visible: WebContentsView | undefined) {
+    if (!minutes) return 0;
+    let n = 0;
+    for (const t of this.tabs) {
+      if (t.view && t.view !== visible && Date.now() - t.lastUsed > minutes * 60_000) {
+        this.destroyView(t);
+        n++;
+      }
+    }
+    return n;
+  }
+
+  touch(view: WebContentsView | undefined) {
+    const t = this.tabs.find((x) => x.view && x.view === view);
+    if (t) t.lastUsed = Date.now();
+  }
+
+  private destroyView(t: Tab) {
+    if (!t.view) return;
+    t.url = t.view.webContents.getURL() || t.url;
+    this.d.win.contentView.removeChildView(t.view);
+    t.view.webContents.close();
+    t.view = null;
+  }
+
+  // ---------- session save / restore ----------
+
+  private save(t: Tab): SavedTab {
+    return { id: t.id, env: t.env, url: t.view?.webContents.getURL() || t.url, title: t.title, groupId: t.groupId, pinned: t.pinned, zoom: t.zoom };
+  }
+
+  toSession(): Session {
+    return { tabs: this.tabs.map((t) => this.save(t)), groups: this.groups, active: Object.fromEntries(this.active) };
+  }
+
+  /** Bring back last session's tabs, unloaded until you open them. */
+  restore(s: Session) {
+    const envs = new Set(this.d.cfg.envs.map((e) => e.id));
+    this.tabs = s.tabs.filter((t) => envs.has(t.env)).map((t) => ({ ...t, view: null, lastUsed: Date.now(), zoom: t.zoom ?? 0, loading: false }));
+    this.groups = s.groups.filter((g) => this.tabs.some((t) => t.groupId === g.id));
+    for (const [env, id] of Object.entries(s.active)) if (this.byId(id)) this.active.set(env, id);
+  }
+
+  // ---------- one web view ----------
+
+  /** Things set up once per env session: SN Utils, downloads, spell check. */
+  private async prepareSession(env: Env) {
+    if (this.sessionsReady.has(env.id)) return;
+    this.sessionsReady.add(env.id);
+    const ses = session.fromPartition(partitionFor(env));
+    ses.setSpellCheckerLanguages(['en-AU']);
+    ses.on('will-download', (_e, item) => {
+      const dl: Download = { id: newId(), file: item.getFilename(), path: '', state: 'progressing', received: 0, total: item.getTotalBytes(), at: new Date().toISOString() };
+      item.setSavePath(uniquePath(path.join(app.getPath('downloads'), item.getFilename())));
+      dl.path = item.getSavePath();
+      this.downloads.unshift(dl);
+      this.downloads = this.downloads.slice(0, 30);
+      item.on('updated', (_ev, st) => { dl.state = st; dl.received = item.getReceivedBytes(); this.d.push(); });
+      item.once('done', (_ev, st) => {
+        dl.state = st;
+        dl.received = item.getReceivedBytes();
+        this.d.push(st === 'completed' ? `Downloaded ${dl.file}` : `Download ${st}: ${dl.file}`);
+      });
+      this.d.push();
+    });
+    const cfg = this.d.cfg;
+    let status: string;
+    if (!cfg.snUtilsPath) status = 'SN Utils: not configured';
+    else if (!fs.existsSync(path.join(cfg.snUtilsPath, 'manifest.json'))) status = `SN Utils: no manifest.json in ${cfg.snUtilsPath}`;
+    else {
+      try {
+        const ext = await ses.extensions.loadExtension(cfg.snUtilsPath, { allowFileAccess: false });
+        status = `SN Utils ${ext.version} loaded`;
+      } catch (e) {
+        status = `SN Utils failed: ${(e as Error).message}`;
+      }
+    }
+    this.extStatus.set(env.id, status);
+  }
+
+  private async load(tab: Tab) {
+    if (tab.view) return;
+    const env = this.env(tab.env);
+    await this.prepareSession(env);
+    const view = new WebContentsView({ webPreferences: { partition: partitionFor(env), spellcheck: true } });
+    const wc = view.webContents;
+    tab.view = view;
+    tab.loading = true;
+
+    wc.setWindowOpenHandler(({ url, disposition }) => {
+      if (!this.allowedHost(env, url)) {
+        this.d.openExternal(url);
+        return { action: 'deny' };
+      }
+      // Real popups (reference lookups, slushbuckets) need their opener, so they stay as child windows.
+      if (disposition === 'new-window') {
+        return { action: 'allow', overrideBrowserWindowOptions: { width: 1000, height: 720, autoHideMenuBar: true } };
+      }
+      void this.newTab(env.id, url, { after: tab.id, background: disposition === 'background-tab' }).then(() => this.d.push());
+      return { action: 'deny' };
+    });
+    // Keep each tab on its own instance: other sites open in your normal browser.
+    const lock = (e: Electron.Event, url: string) => {
+      if (!this.allowedHost(env, url)) {
+        e.preventDefault();
+        this.d.openExternal(url);
+      }
+    };
+    wc.on('will-navigate', (e) => lock(e, e.url));
+    wc.on('will-redirect', (e) => { if (e.isMainFrame) lock(e, e.url); });
+    wc.on('before-input-event', (e, input) => {
+      const s = this.d.matchShortcut(input);
+      if (!s) return;
+      e.preventDefault();
+      if (s === 'devtools') wc.openDevTools({ mode: 'detach' });
+      else this.d.onShortcut(s);
+    });
+    wc.on('page-title-updated', (_e, title) => {
+      tab.title = title || env.id;
+      this.d.onHistory({ env: env.id, url: wc.getURL(), title: tab.title, at: new Date().toISOString() });
+      this.d.push();
+    });
+    wc.on('did-start-loading', () => { tab.loading = true; this.d.push(); });
+    wc.on('did-stop-loading', () => { tab.loading = false; this.d.push(); });
+    wc.on('did-navigate', (_e, url) => { tab.url = url; this.d.onSessionChange(); this.d.push(); });
+    wc.on('did-navigate-in-page', (_e, url, isMain) => { if (isMain) { tab.url = url; this.d.push(); } });
+    wc.on('did-finish-load', () => void this.autofill(tab));
+    wc.on('found-in-page', (_e, r) => this.d.win.webContents.send('found', { active: r.activeMatchOrdinal, total: r.matches }));
+    wc.on('context-menu', (_e, p) => this.contextMenu(tab, env, p));
+    if (env.prod) {
+      // Covers the classic UI and forms inside the Next Experience iframe.
+      wc.on('did-frame-finish-load', () => {
+        for (const f of wc.mainFrame.framesInSubtree) f.executeJavaScript(PROD_GUARD).catch(() => undefined);
+      });
+    }
+    this.d.win.contentView.addChildView(view);
+    view.setVisible(false);
+    if (tab.zoom) wc.setZoomLevel(tab.zoom);
+    void wc.loadURL(tab.url).catch(() => undefined);
+  }
+
+  private contextMenu(tab: Tab, env: Env, p: Electron.ContextMenuParams) {
+    const wc = tab.view!.webContents;
+    const items: MenuItemConstructorOptions[] = [];
+    if (p.misspelledWord) {
+      for (const s of p.dictionarySuggestions.slice(0, 5)) items.push({ label: s, click: () => wc.replaceMisspelling(s) });
+      items.push({ label: 'Add to dictionary', click: () => wc.session.addWordToSpellCheckerDictionary(p.misspelledWord) }, { type: 'separator' });
+    }
+    if (p.linkURL) {
+      const inEnv = this.allowedHost(env, p.linkURL);
+      items.push(
+        inEnv ? { label: 'Open link in new tab', click: () => void this.newTab(env.id, p.linkURL, { after: tab.id, background: true }).then(() => this.d.push()) }
+          : { label: 'Open link in your browser', click: () => this.d.openExternal(p.linkURL) },
+        { label: 'Copy link address', click: () => clipboard.writeText(p.linkURL) },
+        { type: 'separator' },
+      );
+    }
+    if (p.isEditable) items.push({ role: 'undo' }, { role: 'redo' }, { type: 'separator' }, { role: 'cut' }, { role: 'copy' }, { role: 'paste' }, { role: 'selectAll' }, { type: 'separator' });
+    else if (p.selectionText) items.push({ role: 'copy' }, { type: 'separator' });
+    const url = wc.getURL();
+    items.push(
+      { label: 'Back', enabled: wc.navigationHistory.canGoBack(), click: () => wc.navigationHistory.goBack() },
+      { label: 'Forward', enabled: wc.navigationHistory.canGoForward(), click: () => wc.navigationHistory.goForward() },
+      { label: 'Reload', click: () => wc.reload() },
+      { type: 'separator' },
+      { label: 'Copy page address', click: () => clipboard.writeText(url) },
+      { label: 'Bookmark this page', click: () => this.d.bookmark(env.id, url, tab.title) },
+      {
+        label: 'Open this page in',
+        submenu: this.d.cfg.envs.filter((e) => e.id !== env.id).map((e) => ({ label: e.id, click: () => this.d.openInEnv(e.id, url) })),
+      },
+      { label: 'Print…', click: () => wc.print() },
+      { type: 'separator' },
+      { label: 'Inspect', click: () => wc.inspectElement(p.x, p.y) },
+    );
+    Menu.buildFromTemplate(items).popup({ window: this.d.win });
+  }
+
+  /** Right-click menu for a tab in the tab strip. */
+  tabMenu(tabId: string) {
+    const t = this.byId(tabId);
+    if (!t) return;
+    const groups = this.groups.filter((g) => g.env === t.env);
+    const items: MenuItemConstructorOptions[] = [
+      { label: 'New tab to the right', click: () => void this.newTab(t.env, undefined, { after: t.id }).then(() => this.d.push()) },
+      { label: 'Duplicate', click: () => void this.duplicate(t.id)?.then(() => this.d.push()) },
+      { label: 'Reload', enabled: !!t.view, click: () => t.view?.webContents.reload() },
+      { type: 'separator' },
+      { label: t.pinned ? 'Unpin' : 'Pin', click: () => { this.pin(t.id, !t.pinned); this.d.push(); } },
+      { label: 'Add to new group', click: () => { this.newGroup(t.id); this.d.push(); } },
+      ...(groups.length ? [{ label: 'Add to group', submenu: groups.map((g) => ({ label: g.name || `(${g.color})`, type: 'radio' as const, checked: t.groupId === g.id, click: () => { this.setGroup(t.id, g.id); this.d.push(); } })) }] : []),
+      ...(t.groupId ? [{ label: 'Remove from group', click: () => { this.setGroup(t.id, null); this.d.push(); } }] : []),
+      { type: 'separator' },
+      { label: 'Open in', submenu: this.d.cfg.envs.filter((e) => e.id !== t.env).map((e) => ({ label: e.id, click: () => this.d.openInEnv(e.id, t.view?.webContents.getURL() || t.url) })) },
+      { label: 'Copy address', click: () => clipboard.writeText(t.view?.webContents.getURL() || t.url) },
+      { label: 'Bookmark', click: () => this.d.bookmark(t.env, t.view?.webContents.getURL() || t.url, t.title) },
+      { type: 'separator' },
+      { label: 'Close', accelerator: 'CmdOrCtrl+W', click: () => { this.close(t.id); this.d.push(); } },
+      { label: 'Close other tabs', click: () => { this.closeOthers(t.id); this.d.push(); } },
+      { label: 'Close tabs to the right', click: () => { this.closeRight(t.id); this.d.push(); } },
+    ];
+    Menu.buildFromTemplate(items).popup({ window: this.d.win });
+  }
+
+  /** Right-click menu for a group label. Renaming is done in the app (needs a text box). */
+  groupMenu(groupId: string, rename: () => void) {
+    const g = this.groups.find((x) => x.id === groupId);
+    if (!g) return;
+    Menu.buildFromTemplate([
+      { label: 'Rename…', click: rename },
+      { label: 'Colour', submenu: Object.keys(GROUP_COLORS).map((c) => ({ label: c[0].toUpperCase() + c.slice(1), type: 'radio' as const, checked: g.color === c, click: () => { this.updateGroup(g.id, { color: c }); this.d.push(); } })) },
+      { label: g.collapsed ? 'Expand' : 'Collapse', click: () => { this.updateGroup(g.id, { collapsed: !g.collapsed }); this.d.push(); } },
+      { label: 'New tab in group', click: () => void this.newTab(g.env, undefined, { groupId: g.id, after: this.forEnv(g.env).filter((t) => t.groupId === g.id).pop()?.id }).then(() => this.d.push()) },
+      { type: 'separator' },
+      { label: 'Ungroup', click: () => { this.ungroup(g.id); this.d.push(); } },
+      { label: 'Close group', click: () => { this.closeGroup(g.id); this.d.push(); } },
+    ]).popup({ window: this.d.win });
+  }
+
+  downloadsMenu() {
+    const items: MenuItemConstructorOptions[] = this.downloads.length
+      ? this.downloads.map((dl) => ({
+        label: `${dl.file}${dl.state === 'progressing' ? ` (${dl.total ? Math.round((dl.received / dl.total) * 100) + '%' : '…'})` : dl.state === 'completed' ? '' : ` (${dl.state})`}`,
+        submenu: [
+          { label: 'Open', enabled: dl.state === 'completed', click: () => void shell.openPath(dl.path) },
+          { label: 'Show in folder', enabled: dl.state === 'completed', click: () => shell.showItemInFolder(dl.path) },
+        ],
+      }))
+      : [{ label: 'No downloads yet', enabled: false }];
+    items.push({ type: 'separator' }, { label: 'Open Downloads folder', click: () => void shell.openPath(app.getPath('downloads')) });
+    Menu.buildFromTemplate(items).popup({ window: this.d.win });
+  }
+
+  // ---------- auto-login ----------
+
+  /** Fill and submit the instance's own login form, once. A second login page straight after means it failed: stop. */
+  async autofill(tab: Tab) {
+    const env = this.env(tab.env);
+    const wc = tab.view?.webContents;
+    if (!wc || !this.d.bw.unlocked || !env.bitwardenItem || this.autofillPaused.has(env.id)) return;
+    let host = '';
+    try { host = new URL(wc.getURL()).host; } catch { return; }
+    if (host !== new URL(env.url).host) return; // never fill another site's form
+    const onLogin = await wc.executeJavaScript(`!!document.getElementById('user_password')`).catch(() => false);
+    if (!onLogin) return;
+    const last = this.loginAttempt.get(tab.id) ?? 0;
+    if (Date.now() - last < 30_000) {
+      this.autofillPaused.add(env.id);
+      this.d.push(`${env.id}: login failed, so auto-login is paused to avoid locking your account. Check the Bitwarden item, then click Retry login.`);
+      return;
+    }
+    try {
+      const c = await this.d.bw.item(env.bitwardenItem);
+      const filled = await wc.executeJavaScript(loginScript(c.username, c.password));
+      if (filled) this.loginAttempt.set(tab.id, Date.now());
+    } catch (e) {
+      this.d.push(`${env.id}: ${(e as Error).message}`);
+    }
+  }
+
+  retryLogin(envId: string) {
+    this.autofillPaused.delete(envId);
+    for (const t of this.forEnv(envId)) this.loginAttempt.delete(t.id);
+    const t = this.activeTab(envId);
+    if (t) void this.autofill(t);
+  }
+
+  resumeAll() {
+    this.autofillPaused.clear();
+    this.loginAttempt.clear();
+    for (const t of this.tabs) void this.autofill(t);
+  }
+}
+
+export const partitionFor = (env: Env) => `persist:env-${env.id.toLowerCase()}`;
+
+function uniquePath(p: string) {
+  if (!fs.existsSync(p)) return p;
+  const { dir, name, ext } = path.parse(p);
+  for (let i = 1; ; i++) {
+    const c = path.join(dir, `${name} (${i})${ext}`);
+    if (!fs.existsSync(c)) return c;
+  }
+}
