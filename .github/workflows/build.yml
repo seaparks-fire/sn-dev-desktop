@@ -14,7 +14,10 @@ jobs:
         with: { node-version: 22, cache: npm }
       - run: npm ci
       # Ubuntu runners need Electron's sandbox helper owned by root, otherwise Electron refuses to start.
-      - run: sudo chown root node_modules/electron/dist/chrome-sandbox && sudo chmod 4755 node_modules/electron/dist/chrome-sandbox
+      - run: |
+          node -e "require('electron')"  # this Electron version downloads its binary on first use
+          sudo chown root node_modules/electron/dist/chrome-sandbox
+          sudo chmod 4755 node_modules/electron/dist/chrome-sandbox
       - run: xvfb-run -a npm test
       - if: failure()
         uses: actions/upload-artifact@v5
