@@ -165,7 +165,7 @@ export const DEFAULTS = {
   shortcuts: { ...DEFAULT_SHORTCUTS } as Record<ShortcutAction, string>,
   quickAddShortcut: 'Ctrl+Shift+Space',
   // Updates
-  updateRepo: '',
+  updateRepo: 'seaparks-fire/sn-dev-desktop',
 };
 
 export type Settings = typeof DEFAULTS;

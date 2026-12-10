@@ -168,15 +168,26 @@ const EXTRA = {
     ];
   },
   apikey() {
-    const id = h('input', { autocomplete: 'off', 'aria-label': 'client_id' });
-    const secret = h('input', { type: 'password', autocomplete: 'off', 'aria-label': 'client_secret' });
-    return [h('div', { class: 'form' },
+    // Typed values live in UI, so an update arriving while you type can't wipe them.
+    const save = async () => {
+      UI.keyStatus = { text: 'Saving…' };
+      render(true);
+      try {
+        UI.keyStatus = await api.call('bw:saveKey', UI.keyId || '', UI.keySecret || '');
+        if (UI.keyStatus.saved) UI.keyId = UI.keySecret = '';
+      } catch (e) {
+        UI.keyStatus = { text: errText(e), error: true };
+      }
+      render(true);
+    };
+    return [h('form', { class: 'form', onsubmit: (e) => { e.preventDefault(); save(); } },
       h('h2', {}, 'Bitwarden API key'),
       h('p', { class: 'muted' }, 'From the Bitwarden web vault: Settings › Security › Keys › View API key. Stored encrypted by Windows, and only needed when the CLI is logged out.'),
-      S.bw.hasApiKey ? h('p', {}, 'An API key is saved. Enter a new one to replace it.') : null,
-      h('label', {}, 'client_id', id),
-      h('label', {}, 'client_secret', secret),
-      h('div', {}, h('button', { class: 'primary', onclick: () => act(async () => { await api.call('bw:saveKey', id.value, secret.value); id.value = secret.value = ''; }) }, 'Save API key')))];
+      S.bw.hasApiKey ? h('p', {}, '✓ An API key is saved. Enter a new one to replace it.') : null,
+      h('label', {}, 'client_id', h('input', { autocomplete: 'off', spellcheck: 'false', 'aria-label': 'client_id', placeholder: 'user.…', value: UI.keyId || '', oninput: (e) => { UI.keyId = e.target.value; } })),
+      h('label', {}, 'client_secret', h('input', { type: 'password', autocomplete: 'off', 'aria-label': 'client_secret', value: UI.keySecret || '', oninput: (e) => { UI.keySecret = e.target.value; } })),
+      h('div', {}, h('button', { id: 'savekey', class: 'primary' }, 'Save API key')),
+      UI.keyStatus ? h('p', { id: 'keystatus', role: 'status', class: UI.keyStatus.error ? 'error' : '' }, UI.keyStatus.text) : null)];
   },
   data() {
     return [h('div', { class: 'form' },

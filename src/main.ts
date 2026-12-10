@@ -1185,7 +1185,21 @@ function registerIpc() {
     void sync();
   });
   handle('bw:lock', async () => { await bw.lock(); push('Bitwarden locked'); });
-  handle('bw:saveKey', (id: string, secret: string) => { bw.saveApiKey(id.trim(), secret.trim()); push('API key saved'); });
+  handle('bw:saveKey', async (id: string, secret: string) => {
+    const clientId = String(id ?? '').trim();
+    const clientSecret = String(secret ?? '').trim();
+    if (!clientId || !clientSecret) throw new Error('Enter both the client_id and the client_secret.');
+    if (!/^(user|organization)\./.test(clientId)) throw new Error('That client_id doesn\'t look right: it starts with "user." and comes from Settings › Security › Keys › View API key in the Bitwarden web vault.');
+    bw.saveApiKey(clientId, clientSecret);
+    push();
+    // Check the CLI straight away, so a missing install shows up here rather than at unlock.
+    try {
+      const v = await bw.version();
+      return { saved: true, text: `✓ API key saved. Bitwarden CLI ${v} found, so you're ready to unlock.` };
+    } catch (e) {
+      return { saved: true, error: true, text: `API key saved, but ${(e as Error).message}` };
+    }
+  });
   handle('bw:totp', async () => {
     const env = envById(state.env);
     if (!env?.bitwardenItem) throw new Error('No Bitwarden item for this environment');
@@ -1782,7 +1796,7 @@ app.whenReady().then(async () => {
   if (isSmoke()) {
     require('./smoke-hook').run({
       win, cfg, bw, state, store, tabs, appViews, smoke, unread, authBlocked,
-      toast: () => ({ shown: toastShown, ...toastNow, bounds: toastView?.getBounds() }), toastView: () => toastView, panelFloats, checkAway, wrapTick,
+      toast: () => ({ shown: toastShown, ...toastNow, bounds: toastView?.getBounds() }), toastView: () => toastView, panelFloats, checkAway, wrapTick, push,
       show, sync, analyse, pasteToClaude, setPanel, appView, runSelfTest, exportBackup, importBackup, layout,
       refreshCalendar, readInbox, meetingTick,
     });

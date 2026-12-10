@@ -154,10 +154,19 @@ function region(el, build, force) {
 }
 document.addEventListener('focusout', () => setTimeout(() => { if (pendingRegions.size) render(); }));
 
+// Replacing a button between mouse-down and mouse-up swallows the click, so updates wait until the mouse is released.
+let mouseHeld = false;
+let renderWaiting = false;
+const releaseMouse = () => { mouseHeld = false; if (renderWaiting) setTimeout(() => { renderWaiting = false; render(); }); };
+document.addEventListener('mousedown', () => { mouseHeld = true; }, true);
+document.addEventListener('mouseup', releaseMouse, true);
+window.addEventListener('blur', releaseMouse);
+
 const PAGES = {}; // filled in by pages.js, tools.js, options.js
 
 function render(force) {
   if (!S || !boot) return;
+  if (mouseHeld && !force) { renderWaiting = true; return; }
   applyTheme();
   renderChrome(force);
   const page = $('page');

@@ -121,11 +121,11 @@ A personal Windows app for ServiceNow development: your environments in tabs wit
   - Teams/Outlook sign-in on a personal device, which conditional access may block
   - whether Teams presence and notifications behave as they do on the fakes
 - **Not covered:** the PROD guard covers classic forms only, not Workspace or portal saves. Reference catalog variables show as sys_ids. Pre-flight doesn't check dependencies. There's no calendar.
-- **Auto-update** needs a GitHub repo whose releases are public. For a private repo, download new versions from Actions instead.
+- **Auto-update:** the app checks this repo's Releases every 6 hours, downloads new versions in the background and installs them when you quit (or from the sidebar's Restart to update). Releases are made by pushing a `v*` tag.
 
 ## Developing
 
-- `npm test`: build, 17 unit tests, then **86 end-to-end checks** against `test/fake-sn.js` and `test/fake-bw.js`. It needs a display (`xvfb-run` on Linux). Set `SNDD_VERBOSE=1` for full results; screenshots are saved for each run.
+- `npm test`: build, 18 unit tests, then **87 end-to-end checks** against `test/fake-sn.js` and `test/fake-bw.js`. It needs a display (`xvfb-run` on Linux). Set `SNDD_VERBOSE=1` for full results; screenshots are saved for each run.
 - **Code layout:**
   - `src/main.ts`: windows, layout, IPC
   - `src/tabs.ts`: browser tabs

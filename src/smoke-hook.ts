@@ -588,6 +588,37 @@ export async function run(ctx: any) {
   await shot('09-palette');
   await ui(`document.getElementById('palette').close()`);
 
+  // ----- API key form, used like a person would: typing, with updates arriving meanwhile, then a real click -----
+  await step('apiKeyForm', async () => {
+    await call('show', 'settings');
+    await ui(`UI.optionsSection = 'apikey'; render(true)`);
+    await sleep(300);
+    const wc = ctx.win.webContents;
+    const z = ctx.cfg.uiScale / 100;
+    const at = async (sel: string) => ui(`(() => { const r = document.querySelector(${JSON.stringify(sel)}).getBoundingClientRect(); return { x: r.x + r.width / 2, y: r.y + r.height / 2 }; })()`);
+    const click = async (sel: string) => {
+      const p = await at(sel);
+      const x = Math.round(p.x * z), y = Math.round(p.y * z);
+      wc.sendInputEvent({ type: 'mouseDown', x, y, button: 'left', clickCount: 1 });
+      await sleep(120); // a person's click takes a moment
+      wc.sendInputEvent({ type: 'mouseUp', x, y, button: 'left', clickCount: 1 });
+      await sleep(50);
+    };
+    const type = async (text: string) => { for (const ch of text) { wc.sendInputEvent({ type: 'char', keyCode: ch }); await sleep(5); } };
+    await click('input[aria-label="client_id"]');
+    await type('user.1234');
+    ctx.push(); // an update arrives while you type (a Teams message, a sync...)
+    await sleep(150);
+    await click('input[aria-label="client_secret"]');
+    await type('s3cret');
+    ctx.push();
+    await sleep(150);
+    await click('#savekey');
+    await sleep(800);
+    const status = await ui(`document.getElementById('keystatus')?.textContent || ''`);
+    return { saved: ctx.bw.hasApiKey(), status };
+  });
+
   // ----- options, self-test, backup -----
   await step('settings', async () => {
     await call('settings:set', 'theme', 'light');

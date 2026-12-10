@@ -167,3 +167,15 @@ test('query: GlideRecord round trip, escaping, skipped calls', () => {
   assert.equal(r.query, 'active=true^assigned_toISEMPTY^short_descriptionLIKEcost^a=1');
   assert.ok(r.skipped.some((x) => /addOrCondition/.test(x)));
 });
+
+const { findBwOnWindows } = require('../dist/bitwarden');
+
+test('bitwarden: finds bw.exe on PATH, then winget/Scoop/Chocolatey even with a stale PATH', () => {
+  const env = { PATH: 'C:\\Windows;C:\\Tools', LOCALAPPDATA: 'C:\\Users\\me\\AppData\\Local', USERPROFILE: 'C:\\Users\\me' };
+  const none = () => [];
+  assert.equal(findBwOnWindows(env, (p) => p === 'C:\\Tools\\bw.exe', none), 'C:\\Tools\\bw.exe');
+  const pkg = 'C:\\Users\\me\\AppData\\Local\\Microsoft\\WinGet\\Packages\\Bitwarden.CLI_Microsoft.Winget.Source_8wekyb3d8bbwe\\bw.exe';
+  assert.equal(findBwOnWindows(env, (p) => p === pkg, () => ['Other.App_x', 'Bitwarden.CLI_Microsoft.Winget.Source_8wekyb3d8bbwe']), pkg);
+  assert.equal(findBwOnWindows(env, (p) => p.endsWith('WinGet\\Links\\bw.exe'), none), 'C:\\Users\\me\\AppData\\Local\\Microsoft\\WinGet\\Links\\bw.exe');
+  assert.equal(findBwOnWindows(env, () => false, none), null);
+});
