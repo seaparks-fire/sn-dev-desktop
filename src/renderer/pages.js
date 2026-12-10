@@ -80,7 +80,12 @@ function briefing(now) {
   return h('div', { class: 'card hero' },
     h('div', { class: 'hero-top' }, h('h2', {}, `${greeting(now)}${S.cfg.userName ? ', ' + S.cfg.userName : ''}`),
       h('span', { class: 'muted' }, now.toLocaleDateString('en-AU', { weekday: 'long', day: 'numeric', month: 'long' }), ' · synced ', S.syncing ? 'now…' : ago(S.lastSync))),
-    !S.bw.unlocked ? h('div', { class: 'toolbar', style: 'margin:0' }, h('span', {}, 'Unlock Bitwarden to log in and sync your jobs.'), h('button', { class: 'primary', onclick: openUnlock }, 'Unlock')) : null,
+    S.store.dayStarted !== dayKey(now) && now.getHours() < S.cfg.workEndHour
+      ? h('div', { class: 'toolbar', style: 'margin:0' },
+        h('button', { class: 'primary', onclick: startDay, title: `${S.bw.unlocked ? '' : 'Unlock Bitwarden, '}sync your jobs and sign in to ${S.cfg.envs.map((e) => e.id).join(', ')}` }, '☕ Start my day'),
+        h('span', { class: 'muted' }, `${S.bw.unlocked ? '' : 'Unlocks Bitwarden, '}syncs and signs in to ${S.cfg.envs.map((e) => e.id).join(', ')}`))
+      : !S.bw.unlocked ? h('div', { class: 'toolbar', style: 'margin:0' }, h('span', {}, 'Unlock Bitwarden to log in and sync your jobs.'), h('button', { class: 'primary', onclick: openUnlock }, 'Unlock')) : null,
+    leftOff(now),
     facts.length ? h('div', { class: 'toolbar', style: 'margin:0' }, ...facts) : null,
     S.pausedForMeeting ? h('div', { class: 'nextup' }, `Timer on ${S.pausedForMeeting.jobNumber} paused for ${S.pausedForMeeting.title}.`, h('button', { onclick: () => api.call('resume:paused') }, `▶ Resume ${S.pausedForMeeting.jobNumber} now`)) : null,
     next ? h('div', { class: 'nextup' }, h('span', { class: 'section-label' }, 'Start with'), ' ',
@@ -174,6 +179,7 @@ PAGES.today = function () {
 
   return [
     setupCard(),
+    wrapCard(loggedToday),
     briefing(now),
     h('div', { class: 'split' },
       h('div', { class: 'list col' },
@@ -204,6 +210,44 @@ PAGES.today = function () {
         UI.todayText ? h('div', {}, h('div', { class: 'section-label', style: 'margin-bottom:8px' }, UI.todayText.title), copyBox(UI.todayText.text)) : null)),
   ];
 };
+
+/** At your finishing time on a day you worked: stop the timer, grab the summary, go home. */
+function wrapCard(loggedToday) {
+  if (!S.wrapUp) return null;
+  const r = running();
+  return h('div', { class: 'card warn' }, h('div', { class: 'section-label' }, 'Time to wrap up'),
+    h('div', {}, `You've logged ${fmtDur(loggedToday)} today.`, r ? ` The timer's still running on ${r.jobNumber}.` : ''),
+    h('div', { class: 'toolbar', style: 'margin:0' },
+      h('button', { class: 'primary', onclick: () => act(() => api.call('wrap:done')) }, r ? '■ Stop timer and finish' : 'Done for today'),
+      h('button', { onclick: async () => { UI.wrapText = await api.call('text', 'wrap'); render(true); } }, 'Show summary'),
+      h('button', { class: 'ghost', onclick: () => { UI.wrapText = null; api.call('wrap:dismiss'); } }, 'Not yet')),
+    UI.wrapText ? copyBox(UI.wrapText) : null);
+}
+
+/** Before you've timed anything today: the job you were last on, and your last note on it. */
+function leftOff(now) {
+  const today = dayKey(now);
+  if (S.store.time.some((e) => dayKey(new Date(e.start)) === today)) return null;
+  const last = [...S.store.time].reverse().find((e) => dayKey(new Date(e.start)) < today);
+  if (!last) return null;
+  const day = new Date(last.start);
+  const yesterday = new Date(now.getFullYear(), now.getMonth(), now.getDate() - 1);
+  const when = dayKey(day) === dayKey(yesterday) ? 'Yesterday' : day.toLocaleDateString('en-AU', { weekday: 'long' });
+  const job = allJobs().find((j) => j.sysId === last.jobSysId);
+  const note = (S.store.notes[last.jobSysId] || {}).text || '';
+  const lastLine = note.trim().split('\n').filter((l) => l.trim()).pop() || '';
+  return h('div', { class: 'nextup leftoff' },
+    h('span', { class: 'section-label' }, `${when} you were on`), ' ',
+    h('button', { class: 'link', onclick: () => goJob(last.jobSysId) }, last.jobNumber), ' ', job ? job.shortDescription : '',
+    lastLine ? h('div', { class: 'muted', title: note }, `Last note: ${lastLine.length > 160 ? lastLine.slice(0, 160) + '…' : lastLine}`) : null,
+    job ? h('div', {}, h('button', { onclick: () => act(() => api.call('timer:start', job.sysId)) }, `▶ Pick up ${job.number}`)) : null);
+}
+
+/** Unlock (if needed), then sync and sign in to every environment. */
+async function startDay() {
+  if (!S.bw.unlocked && !(await openUnlock())) return;
+  await act(() => api.call('day:start'));
+}
 
 const openApp = (a) => api.call('panel:toggle', a).then(() => { if (!S.store.panel.open) api.call('panel:toggle', a); });
 

@@ -206,7 +206,7 @@ function start(cb) {
       req.on('data', (d) => (body += d));
       req.on('end', () => {
         const p = new URLSearchParams(body);
-        log.logins.push({ env, user: p.get('user_name'), password: p.get('user_password') });
+        log.logins.push({ env, user: p.get('user_name'), password: p.get('user_password'), at: Date.now() });
         const ok = USERS[`${p.get('user_name')}:${p.get('user_password')}`];
         send(302, 'text/plain', '', { location: ok ? `/${env}/home` : `/${env}/login.do` });
       });

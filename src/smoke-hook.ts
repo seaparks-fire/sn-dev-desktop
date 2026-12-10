@@ -346,6 +346,18 @@ export async function run(ctx: any) {
     await call('todo:edit', ids[2], 'Book annual leave');
     return ctx.store.data.todos.map((t: any) => `${t.text}|${t.jobNumber ?? ''}`);
   });
+  await step('undoDelete', async () => {
+    const before = ctx.store.data.todos.map((t: any) => t.id);
+    await call('todo:delete', before[1]);
+    const afterDelete = ctx.store.data.todos.length;
+    await until(() => ctx.toast().shown && ctx.toast().text === 'To-do deleted', 3000);
+    const tv = ctx.toastView().webContents;
+    const b = await tv.executeJavaScript(`(() => { const a = document.getElementById('act'); const r = a.getBoundingClientRect(); return { x: r.x + r.width / 2, y: r.y + r.height / 2, label: a.hidden ? '' : a.textContent }; })()`);
+    const z = tv.getZoomFactor();
+    tv.sendInputEvent({ type: 'mouseDown', x: Math.round(b.x * z), y: Math.round(b.y * z), button: 'left', clickCount: 1 });
+    await until(() => ctx.store.data.todos.length === before.length, 3000);
+    return { afterDelete, label: b.label, restored: JSON.stringify(ctx.store.data.todos.map((t: any) => t.id)) === JSON.stringify(before), toastGone: !ctx.toast().shown };
+  });
   await step('focus', async () => {
     const t = ctx.store.data.todos[0].id;
     await call('focus:toggle', 'job:t1');
@@ -363,6 +375,48 @@ export async function run(ctx: any) {
   });
   await step('note', async () => { await call('note:set', 't1', 'Decided: reference qualifier on HR profile.'); return ctx.store.data.notes.t1?.number; });
   await step('texts', async () => ({ standup: await call('text', 'standup'), wrap: await call('text', 'wrap'), week: await call('text', 'week') }));
+  await step('awayCheck', async () => {
+    const run = ctx.store.data.time.find((e: any) => !e.end);
+    run.start = new Date(Date.now() - 30 * 60000).toISOString(); // started half an hour ago
+    ctx.checkAway(20 * 60); // idle for 20 min...
+    ctx.checkAway(0); // ...and back
+    const minutes = ctx.state.away?.minutes;
+    await sleep(400);
+    const choices = await ui(`(() => { const d = document.getElementById('askdialog'); return d.open ? [...d.querySelectorAll('button')].map((b) => b.textContent) : null; })()`);
+    await shot('08a-away-check');
+    await ui(`[...document.querySelectorAll('#askdialog button')].find((b) => b.textContent === 'Remove 20 min').click()`);
+    await until(() => !ctx.state.away, 3000);
+    const [ended, now] = ctx.store.data.time.slice(-2);
+    const awayMs = new Date(now.start).getTime() - new Date(ended.end).getTime();
+    return { minutes, choices, ended: !!ended.end, running: !now.end && now.jobNumber === ended.jobNumber, removedMin: Math.round(awayMs / 60000) };
+  });
+  await step('timerPill', async () => {
+    const text = await ui(`document.querySelector('#nav .timerpill')?.textContent || ''`);
+    await call('sidebar:toggle');
+    await sleep(200);
+    const slim = await ui(`!!document.querySelector('#nav .timerslim')`);
+    await call('sidebar:toggle');
+    return { text, slim };
+  });
+  await step('wrapUp', async () => {
+    ctx.cfg.quietWeekends = false; // so it runs any day of the week
+    await call('notify:mute', null);
+    const n = ctx.smoke.notifications.length;
+    const at = new Date();
+    at.setHours(ctx.cfg.workEndHour, 5, 0, 0);
+    for (const k of Object.keys(ctx.store.data.alerted)) if (k.startsWith('wrap:')) delete ctx.store.data.alerted[k];
+    ctx.wrapTick(at);
+    ctx.wrapTick(at); // only once a day
+    const notified = ctx.smoke.notifications.slice(n).map((x: any) => x.title);
+    await call('show', 'today');
+    await sleep(400);
+    const card = await ui(`[...document.querySelectorAll('.card.warn .section-label')].map((x) => x.textContent).join('|')`);
+    await shot('08b-today-wrap-up');
+    await ui(`[...document.querySelectorAll('.card.warn button')].find((b) => /Stop timer and finish/.test(b.textContent)).click()`);
+    await until(() => !ctx.state.wrapUp, 3000);
+    ctx.cfg.quietWeekends = true;
+    return { notified, card, stopped: !ctx.store.data.time.some((e: any) => !e.end), cleared: !ctx.state.wrapUp };
+  });
   await call('show', 'today');
   await sleep(400);
   await shot('08-today-full');
@@ -487,6 +541,43 @@ export async function run(ctx: any) {
   await sleep(700);
   await shot('14-tools-catalog');
 
+  await step('leftOff', async () => {
+    const saved = ctx.store.data.time;
+    const savedNote = ctx.store.data.notes.t1;
+    const y = new Date();
+    y.setDate(y.getDate() - 1);
+    y.setHours(15, 0, 0, 0);
+    ctx.store.data.time = [{ jobSysId: 't1', jobNumber: 'SCTASK0104821', start: y.toISOString(), end: new Date(y.getTime() + 3600e3).toISOString() }];
+    ctx.store.data.notes.t1 = { number: 'SCTASK0104821', title: 'Add cost centre lookup', text: 'First idea\nDecided: reference qualifier on HR profile.', updated: y.toISOString() };
+    ctx.store.data.dayStarted = '';
+    const endHour = ctx.cfg.workEndHour;
+    ctx.cfg.workEndHour = 24; // the button hides after finishing time, and CI runs at any hour
+    await call('show', 'today');
+    await sleep(400);
+    const text = await ui(`document.querySelector('.leftoff')?.textContent || ''`);
+    const startButton = await ui(`[...document.querySelectorAll('.hero button')].some((b) => /Start my day/.test(b.textContent))`);
+    await shot('01b-today-morning');
+    ctx.store.data.time = saved;
+    ctx.store.data.notes.t1 = savedNote;
+    ctx.cfg.workEndHour = endHour;
+    return { text, startButton };
+  });
+  await step('startDay', async () => {
+    if (!ctx.bw.unlocked) await ctx.bw.unlock('master');
+    const lastSync = ctx.state.lastSync;
+    const at = Date.now();
+    await call('day:start');
+    const d = new Date();
+    const today = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+    await sleep(400);
+    return {
+      signedIn: ctx.cfg.envs.map((e: any) => `${e.id}:${!!ctx.tabs.activeWc(e.id)}`),
+      started: ctx.store.data.dayStarted === today,
+      synced: ctx.state.lastSync !== lastSync,
+      buttonGone: await ui(`![...document.querySelectorAll('.hero button')].some((b) => /Start my day/.test(b.textContent))`),
+      at,
+    };
+  });
   await step('palette', async () => {
     await call('show', 'today');
     return ui(`paletteItems('INC0231455').map((i) => i.label).slice(0, 4)`);

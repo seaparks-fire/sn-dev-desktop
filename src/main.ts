@@ -81,6 +81,10 @@ const state = {
   inboxStatus: '',
   feed: [] as { id: string; app: WebAppName; title: string; body: string; at: string }[],
   pausedForMeeting: null as null | { jobSysId: string; jobNumber: string; meetingId: string; title: string },
+  /** The timer kept running while you were away: asks keep or remove when you're back. */
+  away: null as null | { jobSysId: string; jobNumber: string; since: string; minutes: number },
+  /** Past your finishing time on a day you worked: Today shows the wrap-up card. */
+  wrapUp: false,
 };
 
 // ---------- helpers ----------
@@ -128,6 +132,7 @@ function push(message?: string | null) {
       panelFloat: panelFloats(),
       layout: L,
     });
+    state.message = null; // a message is shown once, not on every later update
   });
 }
 
@@ -587,13 +592,24 @@ let toastView: WebContentsView | null = null;
 let toastShown = false;
 let toastHeight = 0; // CSS pixels
 let toastTimer: NodeJS.Timeout | null = null;
+let toastAction: (() => void) | null = null;
 const toastNow = { text: '', kind: '' };
 
-async function showToast(text: string, kind: 'info' | 'error') {
+/** A toast can carry one action (Undo): clicking that button runs it, clicking anywhere else just dismisses. */
+async function showToast(text: string, kind: 'info' | 'error', action?: { label: string; run: () => void }) {
   if (!toastView) {
     toastView = new WebContentsView({ webPreferences: { sandbox: true } });
     toastView.setBackgroundColor('#00000000');
-    toastView.webContents.on('before-mouse-event', (_e, i) => { if (i.type === 'mouseDown') hideToast(); });
+    toastView.webContents.on('before-mouse-event', (_e, i) => {
+      if (i.type !== 'mouseDown') return;
+      const wc = toastView!.webContents;
+      const z = wc.getZoomFactor();
+      void wc.executeJavaScript(`document.elementFromPoint(${i.x / z}, ${i.y / z})?.closest('#act') ? 'act' : ''`).catch(() => '').then((hit) => {
+        const run = hit === 'act' ? toastAction : null;
+        hideToast();
+        run?.();
+      });
+    });
     toastView.setVisible(false);
     win.contentView.addChildView(toastView);
     await toastView.webContents.loadFile(path.join(__dirname, 'renderer', 'toast.html'));
@@ -602,17 +618,19 @@ async function showToast(text: string, kind: 'info' | 'error') {
   wc.setZoomFactor(cfg.uiScale / 100);
   toastView.setBounds({ ...toastView.getBounds(), width: px(L.toast), height: px(240) }); // the width the text wraps at
   const dark = cfg.theme === 'dark' || (cfg.theme === 'system' && nativeTheme.shouldUseDarkColors);
-  toastHeight = Number(await wc.executeJavaScript(`show(${JSON.stringify({ text, kind, dark })})`)) || 60;
+  toastAction = action?.run ?? null;
+  toastHeight = Number(await wc.executeJavaScript(`show(${JSON.stringify({ text, kind, dark, action: action?.label ?? '' })})`)) || 60;
   Object.assign(toastNow, { text, kind });
   toastShown = true;
   toastView.setVisible(true);
   layout();
   if (toastTimer) clearTimeout(toastTimer);
-  toastTimer = setTimeout(hideToast, kind === 'error' ? 15000 : 7000);
+  toastTimer = setTimeout(hideToast, kind === 'error' ? 15000 : action ? 10000 : 7000);
 }
 
 function hideToast() {
   toastShown = false;
+  toastAction = null;
   toastView?.setVisible(false);
   if (toastTimer) clearTimeout(toastTimer);
 }
@@ -966,6 +984,60 @@ function setupTray() {
   ]));
 }
 
+// ---------- away check ----------
+
+let awaySince: number | null = null;
+
+/** Run every 15 s with the PC's idle seconds. If the timer kept running while you were away, ask about that time once you're back. */
+function checkAway(idleSec: number) {
+  const running = store.data.time.find((e) => !e.end);
+  if (!cfg.awayMinutes || !running) { awaySince = null; return; }
+  if (idleSec >= cfg.awayMinutes * 60) {
+    if (awaySince === null) awaySince = Date.now() - idleSec * 1000;
+    return;
+  }
+  if (awaySince === null || idleSec >= 30 || state.away) return;
+  const since = Math.max(awaySince, new Date(running.start).getTime());
+  awaySince = null;
+  const minutes = Math.round((Date.now() - since) / 60000);
+  if (minutes < cfg.awayMinutes) return;
+  state.away = { jobSysId: running.jobSysId, jobNumber: running.jobNumber, since: new Date(since).toISOString(), minutes };
+  if (!win.isFocused()) notify('jobs', `Timer still running on ${running.jobNumber}`, `You were away ${minutes} min. Keep that time?`, () => focusWindow());
+  push();
+}
+
+function resolveAway(choice: 'keep' | 'remove' | 'stop') {
+  const a = state.away;
+  state.away = null;
+  const e = a && store.data.time.find((x) => !x.end && x.jobSysId === a.jobSysId);
+  if (a && e && choice !== 'keep') {
+    e.end = a.since;
+    if (new Date(e.end) <= new Date(e.start)) store.data.time.splice(store.data.time.indexOf(e), 1);
+    if (choice === 'remove') store.data.time.push({ jobSysId: a.jobSysId, jobNumber: a.jobNumber, start: new Date().toISOString() });
+    else if (state.focusSession) endFocus(false);
+  }
+  store.save();
+  push(a && choice !== 'keep' ? `Removed ${a.minutes} min from ${a.jobNumber}${choice === 'stop' ? ' and stopped the timer' : ''}` : undefined);
+}
+
+// ---------- wrap up ----------
+
+/** Once a day, at your finishing time on a day you logged time: a nudge to stop the timer and grab the summary. */
+function wrapTick(now = new Date()) {
+  if (!cfg.wrapUpPrompt || now.getHours() < cfg.workEndHour) return;
+  if (cfg.quietWeekends && (now.getDay() === 0 || now.getDay() === 6)) return;
+  const key = `wrap:day:${dayKey(now)}`;
+  if (store.data.alerted[key]) return;
+  const today = dayKey(now);
+  if (!store.data.time.some((e) => dayKey(new Date(e.start)) === today)) return; // a day off, or no timing today
+  store.data.alerted[key] = true;
+  store.save();
+  state.wrapUp = true;
+  const running = store.data.time.find((e) => !e.end);
+  notify('jobs', 'Time to wrap up?', running ? `Your timer is still running on ${running.jobNumber}.` : 'Your summary for today is ready.', () => void show('today'), true);
+  push();
+}
+
 // ---------- background timers ----------
 
 function startTimers() {
@@ -975,7 +1047,13 @@ function startTimers() {
   setInterval(() => void readInbox(), 2 * 60_000);
   // A new day: re-read meetings just after midnight.
   let day = new Date().getDate();
-  setInterval(() => { if (new Date().getDate() !== day) { day = new Date().getDate(); void refreshCalendar(); } }, 60_000);
+  setInterval(() => {
+    if (new Date().getDate() !== day) { day = new Date().getDate(); state.wrapUp = false; void refreshCalendar(); }
+    wrapTick();
+  }, 60_000);
+  setInterval(() => checkAway(powerMonitor.getSystemIdleTime()), 15_000);
+  // Sleep doesn't count as idle time, so treat it as being away.
+  powerMonitor.on('suspend', () => { if (store.data.time.some((e) => !e.end) && awaySince === null) awaySince = Date.now(); });
 
   powerMonitor.on('lock-screen', () => {
     state.screenLocked = true;
@@ -1027,6 +1105,42 @@ function handle(channel: string, fn: (...args: any[]) => unknown) {
   ipcMain.handle(channel, (_e, ...args) => fn(...args));
 }
 
+// ---------- undo ----------
+
+/** Removes matching items in place and returns them with where they were, for putBack. */
+function removeWhere<T>(list: T[], pred: (x: T) => boolean): [number, T][] {
+  const gone: [number, T][] = [];
+  list.forEach((x, i) => { if (pred(x)) gone.push([i, x]); });
+  for (const [i] of [...gone].reverse()) list.splice(i, 1);
+  return gone;
+}
+
+function putBack<T>(list: T[], gone: [number, T][]) {
+  for (const [i, x] of gone) list.splice(Math.min(i, list.length), 0, x);
+}
+
+/** Deletes happen straight away; the toast's Undo puts things back. */
+function offerUndo(what: string, restore: () => void) {
+  void showToast(what, 'info', { label: 'Undo', run: () => { restore(); store.save(); push(); } });
+}
+
+// ---------- start my day ----------
+
+/** One click in the morning: sync, and sign in to every environment in the background so they're ready when you need them. */
+async function startDay() {
+  if (!bw.unlocked) throw new Error('Unlock Bitwarden first.');
+  store.data.dayStarted = dayKey(new Date());
+  store.save();
+  push();
+  await Promise.all(cfg.envs.map((e) => tabs.ensure(e.id).catch(() => undefined)));
+  layout();
+  for (const name of cfg.panelApps) if (name !== 'claude') appView(name);
+  void refreshCalendar();
+  await sync();
+  const n = state.jobs.length;
+  push(`Morning${cfg.userName ? ', ' + cfg.userName : ''}. ${n} job${n === 1 ? '' : 's'} synced; signing in to ${cfg.envs.map((e) => e.id).join(', ')}.`);
+}
+
 /** Native menus can't be clicked by the smoke test, so it gets the menu instead of a popup. */
 function popupMenu(items: Electron.MenuItemConstructorOptions[]) {
   const m = Menu.buildFromTemplate(items);
@@ -1039,6 +1153,10 @@ function registerIpc() {
   handle('show', (section: Section, envId?: string) => show(section, envId));
   handle('overlay', (on: boolean) => { state.overlay = on; layout(); });
   handle('toast', (text: string, kind: string) => (text ? showToast(String(text).slice(0, 400), kind === 'error' ? 'error' : 'info') : hideToast()));
+  handle('away:resolve', (choice: 'keep' | 'remove' | 'stop') => resolveAway(choice));
+  handle('wrap:done', () => { stopTimer(); if (state.focusSession) endFocus(false); state.wrapUp = false; store.save(); push('Timer stopped. Enjoy your evening.'); });
+  handle('wrap:dismiss', () => { state.wrapUp = false; push(); });
+  handle('day:start', () => startDay());
   handle('sidebar:toggle', () => { store.data.sidebarCollapsed = !store.data.sidebarCollapsed; store.save(); layout(); push(); });
   handle('job:menu', (kind: 'claude' | 'focus', sysId: string) => {
     const run = (ch: string, ...args: unknown[]) => () => void ipcInvoke(ch, ...args);
@@ -1295,11 +1413,20 @@ function registerIpc() {
     save();
   });
   handle('todo:delete', (id: string) => {
-    store.data.todos = store.data.todos.filter((x) => x.id !== id);
-    store.data.focus = store.data.focus.filter((f) => f !== `todo:${id}`);
+    const focusAt = store.data.focus.indexOf(`todo:${id}`);
+    const gone = removeWhere(store.data.todos, (x) => x.id === id);
+    if (focusAt >= 0) store.data.focus.splice(focusAt, 1);
     save();
+    offerUndo('To-do deleted', () => {
+      putBack(store.data.todos, gone);
+      if (focusAt >= 0 && store.data.focus.length < cfg.focusLimit) store.data.focus.splice(focusAt, 0, `todo:${id}`);
+    });
   });
-  handle('todo:clearDone', () => { store.data.todos = store.data.todos.filter((t) => !t.done); save(); });
+  handle('todo:clearDone', () => {
+    const gone = removeWhere(store.data.todos, (t) => t.done);
+    save();
+    offerUndo(`${gone.length} finished to-do${gone.length === 1 ? '' : 's'} cleared`, () => putBack(store.data.todos, gone));
+  });
   handle('focus:toggle', (key: string) => {
     const f = store.data.focus;
     if (f.includes(key)) store.data.focus = f.filter((x) => x !== key);
@@ -1487,11 +1614,11 @@ function registerIpc() {
     if (i >= 0) list[i] = item; else list.push({ ...item, id: newId() });
   };
   handle('snip:save', (sn: { id: string; name: string; code: string }) => { upsert(store.data.snippets, sn); save(); });
-  handle('snip:delete', (id: string) => { store.data.snippets = store.data.snippets.filter((x) => x.id !== id); save(); });
+  handle('snip:delete', (id: string) => { const gone = removeWhere(store.data.snippets, (x) => x.id === id); save(); offerUndo('Snippet deleted', () => putBack(store.data.snippets, gone)); });
   handle('req:save', (r: any) => { upsert(store.data.requests, r); save(); });
-  handle('req:delete', (id: string) => { store.data.requests = store.data.requests.filter((x) => x.id !== id); save(); });
+  handle('req:delete', (id: string) => { const gone = removeWhere(store.data.requests, (x) => x.id === id); save(); offerUndo('Saved request deleted', () => putBack(store.data.requests, gone)); });
   handle('rel:save', (r: any) => { upsert(store.data.releases, { created: new Date().toISOString(), ...r }); save(); });
-  handle('rel:delete', (id: string) => { store.data.releases = store.data.releases.filter((x) => x.id !== id); save(); });
+  handle('rel:delete', (id: string) => { const gone = removeWhere(store.data.releases, (x) => x.id === id); save(); offerUndo('Release checklist deleted', () => putBack(store.data.releases, gone)); });
   handle('clone:set', (envId: string, next: string, last: string) => { store.data.clones[envId] = { next: next || undefined, last: last || undefined }; save(); });
 
   // Options
@@ -1655,7 +1782,7 @@ app.whenReady().then(async () => {
   if (isSmoke()) {
     require('./smoke-hook').run({
       win, cfg, bw, state, store, tabs, appViews, smoke, unread, authBlocked,
-      toast: () => ({ shown: toastShown, ...toastNow, bounds: toastView?.getBounds() }), toastView: () => toastView, panelFloats,
+      toast: () => ({ shown: toastShown, ...toastNow, bounds: toastView?.getBounds() }), toastView: () => toastView, panelFloats, checkAway, wrapTick,
       show, sync, analyse, pasteToClaude, setPanel, appView, runSelfTest, exportBackup, importBackup, layout,
       refreshCalendar, readInbox, meetingTick,
     });

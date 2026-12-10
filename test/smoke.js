@@ -46,7 +46,8 @@ fakeSn.start((server, base, log) => {
     try { r = JSON.parse(fs.readFileSync(path.join(out, 'results.json'), 'utf8')); } catch { console.error('No results: the app crashed or hung.'); process.exit(1); }
     if (process.env.SNDD_VERBOSE) console.log(JSON.stringify(r, null, 2));
     const journalCalls = log.api.filter((a) => a.table === 'sys_journal_field').length;
-    const testLogins = log.logins.filter((l) => l.env === 'test').length;
+    // Start my day (near the end) is a fresh, deliberate try, so only count automatic attempts before it.
+    const testLogins = log.logins.filter((l) => l.env === 'test' && (!r.startDay || !r.startDay.at || l.at < r.startDay.at)).length;
     const ok = (name, cond, detail) => ({ name, ok: !!cond, detail });
     const checks = [
       ok('wrong master password rejected', /Invalid master password/.test(r.wrongPassword), r.wrongPassword),
@@ -121,6 +122,12 @@ fakeSn.start((server, base, log) => {
       ok('toast sits on top, bottom right beside the panel, wraps, click dismisses', r.toastView && r.toastView.text === 'Saved.' && r.toastView.bottom && r.toastView.besidePanel && r.toastView.top && r.toastView.wraps && r.toastView.hidden, r.toastView),
       ok('Today header only shows what\'s due and the next meeting', Array.isArray(r.todayHeader) && r.todayHeader.length <= 3 && !r.todayHeader.some((t) => /unread|job|to-do|unassigned|dev time/.test(t)), r.todayHeader),
       ok('email card count matches Outlook\'s badge', r.inboxCard === 'Unread email (3)|2 more unread in Outlook|3', r.inboxCard),
+      ok('undo puts a deleted to-do back where it was', r.undoDelete && r.undoDelete.label === 'Undo' && r.undoDelete.restored && r.undoDelete.toastGone, r.undoDelete),
+      ok('away check: asks on return, removes the away time, keeps timing', r.awayCheck && r.awayCheck.minutes === 20 && Array.isArray(r.awayCheck.choices) && r.awayCheck.choices[0] === 'Keep the time' && r.awayCheck.ended && r.awayCheck.running && r.awayCheck.removedMin === 20, r.awayCheck),
+      ok('running timer shows in the sidebar, expanded and collapsed', r.timerPill && /INC0231455/.test(r.timerPill.text) && r.timerPill.slim, r.timerPill),
+      ok('wrap-up: one nudge at finishing time, Today card stops the timer', r.wrapUp && JSON.stringify(r.wrapUp.notified) === '["Time to wrap up?"]' && /Time to wrap up/.test(r.wrapUp.card) && r.wrapUp.stopped && r.wrapUp.cleared, r.wrapUp),
+      ok('morning: where you left off, with your last note', r.leftOff && r.leftOff.startButton && /Yesterday you were on/.test(r.leftOff.text) && /Last note: Decided: reference qualifier/.test(r.leftOff.text) && /Pick up SCTASK0104821/.test(r.leftOff.text), r.leftOff),
+      ok('Start my day: syncs and signs in to every environment, PROD included', r.startDay && r.startDay.signedIn.every((x) => x.endsWith(':true')) && r.startDay.signedIn.length === 3 && r.startDay.started && r.startDay.synced && r.startDay.buttonGone, r.startDay),
       ok('palette recognises a ticket number', Array.isArray(r.palette) && r.palette[0] === 'INC0231455 in My work' || (Array.isArray(r.palette) && r.palette.some((l) => /^INC0231455 in /.test(l))), r.palette),
       ok('settings: saved, validated, clamped, shortcuts checked', r.settings && r.settings.theme === 'light' && r.settings.bad && r.settings.clamped === 60 && r.settings.palette === 'Ctrl+Shift+P' && r.settings.badShortcut && r.settings.saved, r.settings),
       ok('environment editor validates', typeof r.envValidation === 'string' && /name must be/.test(r.envValidation), r.envValidation),

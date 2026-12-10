@@ -37,12 +37,14 @@ export interface Data {
   session: Session;
   bookmarksBar: boolean;
   sidebarCollapsed: boolean;
+  /** The day you last pressed Start my day (YYYY-MM-DD). */
+  dayStarted: string;
   panel: Panel;
   notify: NotifyPrefs;
   window: { width: number; height: number; x?: number; y?: number; maximized: boolean } | null;
 }
 
-const EMPTY: Data = { todos: [], focus: [], time: [], notes: {}, closed: [], alerted: {}, snippets: [], requests: [], releases: [], clones: {}, bookmarks: [], history: [], session: { tabs: [], groups: [], active: {} }, bookmarksBar: true, sidebarCollapsed: false,
+const EMPTY: Data = { todos: [], focus: [], time: [], notes: {}, closed: [], alerted: {}, snippets: [], requests: [], releases: [], clones: {}, bookmarks: [], history: [], session: { tabs: [], groups: [], active: {} }, bookmarksBar: true, sidebarCollapsed: false, dayStarted: '',
   panel: { open: false, app: 'teams', side: 'right', width: 480 },
   notify: {
     outlook: { enabled: true, sound: 'chime' }, teams: { enabled: true, sound: 'pop' }, claude: { enabled: false, sound: 'none' },

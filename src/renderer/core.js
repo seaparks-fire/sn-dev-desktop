@@ -168,8 +168,11 @@ function render(force) {
 }
 
 // Ticking clocks (timer, elapsed) without full re-renders.
+/** "12m" or "1h05", for tight spots like the collapsed sidebar. */
+const shortDur = (ms) => { const m = Math.max(0, Math.floor(ms / 60000)); return m < 60 ? `${m}m` : `${Math.floor(m / 60)}h${String(m % 60).padStart(2, '0')}`; };
 const fmtLeft = (ms) => { const t = Math.max(0, Math.round(ms / 1000)); return `${Math.floor(t / 60)}:${String(t % 60).padStart(2, '0')}`; };
 setInterval(() => {
   for (const el of document.querySelectorAll('[data-start]')) el.textContent = fmtDur(Date.now() - new Date(el.dataset.start));
   for (const el of document.querySelectorAll('[data-until]')) el.textContent = fmtLeft(new Date(el.dataset.until) - Date.now());
+  for (const el of document.querySelectorAll('[data-since]')) el.textContent = shortDur(Date.now() - new Date(el.dataset.since));
 }, 1000);

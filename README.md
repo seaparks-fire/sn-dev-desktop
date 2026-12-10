@@ -40,6 +40,13 @@ A personal Windows app for ServiceNow development: your environments in tabs wit
 
 **Focus sessions** (25 or 50 min, both adjustable): start the timer on a job, silence alerts, count down in the sidebar, and chime when done.
 
+**Your day, start to finish:**
+- **☕ Start my day:** unlocks Bitwarden, syncs your jobs and signs in to every environment (PROD included) in the background. Next to it, the job you were last on and your last note on it, with a button to pick it up.
+- **Running timer in the sidebar**, whatever page you're on, with a stop button.
+- **Away check:** if the timer kept running while you were away (15 min by default), it asks when you're back: keep the time, remove it, or remove it and stop.
+- **Wrap up:** at your finishing time on a day you logged time, one nudge to stop the timer and grab the day's summary.
+- **Undo:** deleting a to-do, snippet, saved request or release checklist shows an Undo button for 10 seconds.
+
 **My work:** your `sc_task` and incidents from PROD, read-only.
 - Each job shows its catalog variables, notes and attachments, plus your private notes
 - The **group queue**
@@ -119,7 +126,7 @@ A personal Windows app for ServiceNow development: your environments in tabs wit
 
 ## Developing
 
-- `npm test`: build, 17 unit tests, then **80 end-to-end checks** against `test/fake-sn.js` and `test/fake-bw.js`. It needs a display (`xvfb-run` on Linux). Set `SNDD_VERBOSE=1` for full results; screenshots are saved for each run.
+- `npm test`: build, 17 unit tests, then **86 end-to-end checks** against `test/fake-sn.js` and `test/fake-bw.js`. It needs a display (`xvfb-run` on Linux). Set `SNDD_VERBOSE=1` for full results; screenshots are saved for each run.
 - **Code layout:**
   - `src/main.ts`: windows, layout, IPC
   - `src/tabs.ts`: browser tabs

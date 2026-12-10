@@ -107,6 +107,8 @@ export const DEFAULTS = {
   focusMinutes: 25,
   focusLongMinutes: 50,
   focusSilences: true,
+  awayMinutes: 15,
+  wrapUpPrompt: true,
   // Side panel
   panelSide: 'right' as 'left' | 'right',
   panelWidth: 480,
@@ -240,6 +242,8 @@ export const SCHEMA: { id: string; title: string; items: SettingDef[] }[] = [
     { key: 'focusMinutes', label: 'Focus session', type: 'number', min: 5, max: 120, step: 5, unit: 'min' },
     { key: 'focusLongMinutes', label: 'Long focus session', type: 'number', min: 10, max: 240, step: 5, unit: 'min' },
     { key: 'focusSilences', label: 'Silence alerts during a focus session', type: 'bool', help: 'You get one chime when it ends.' },
+    { key: 'awayMinutes', label: 'Ask about the timer after you\'ve been away for', type: 'number', min: 0, max: 120, step: 5, unit: 'min', help: 'Keep or remove the away time when you\'re back. 0 turns it off.' },
+    { key: 'wrapUpPrompt', label: 'Nudge me to wrap up at my finishing time', type: 'bool', help: 'Uses the work hours under Notifications. Only on days you logged time.' },
   ] },
   { id: 'panel', title: 'Side panel', items: [
     { key: 'panelSide', label: 'Dock on the', type: 'select', options: [['right', 'Right'], ['left', 'Left']] },

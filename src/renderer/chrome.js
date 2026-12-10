@@ -21,6 +21,7 @@ function renderChrome(force) {
     if (S.store.bookmarksBar) region($('bookmarks'), bookmarksBar, force);
   }
   renderPanel(force);
+  awayPrompt();
   if (S.message) { toast(S.message, /fail|refused|error|can't|couldn't|not found|invalid/i.test(S.message) ? 'error' : 'info'); S.message = null; }
 }
 
@@ -70,9 +71,12 @@ function sidebar() {
   const live = nm && new Date(nm.start) <= new Date();
   const mins = nm ? Math.round((new Date(nm.start) - new Date()) / 60000) : 0;
   const muteText = S.muted ? `Muted until ${new Date(S.store.notify.muteUntil).toLocaleTimeString('en-AU', { hour: 'numeric', minute: '2-digit' })}` : 'Notifications on';
+  const run = S.focusSession ? null : S.store.time.find((e) => !e.end); // a focus session shows its own countdown
   if (slim) {
-    // Same status, as icons: next meeting, focus, notifications, Bitwarden.
+    // Same status, as icons: timer, next meeting, focus, notifications, Bitwarden.
     out.push(h('div', { class: 'slimstat' },
+      run ? h('button', { class: 'icon on timerslim', onclick: () => goJob(run.jobSysId), title: `Timer on ${run.jobNumber}: click to open the job`, 'aria-label': `Timer running on ${run.jobNumber}` },
+        h('span', { class: 'ico ico-timer' }), h('span', { class: 'tiny', 'data-since': run.start }, shortDur(Date.now() - new Date(run.start)))) : null,
       nm ? h('button', { class: 'icon' + (live || mins <= 10 ? ' warn' : ''), onclick: () => openApp(nm.online ? 'teams' : 'outlook'), title: live ? `Now: ${nm.title}` : `${new Date(nm.start).toLocaleTimeString('en-AU', { hour: 'numeric', minute: '2-digit' })} ${nm.title}`, 'aria-label': `Next meeting: ${nm.title}` },
         h('span', { class: 'ico ico-clock' }), live ? h('span', { class: 'tiny' }, 'now') : h('span', { class: 'tiny' }, mins >= 60 ? `${Math.floor(mins / 60)}h` : `${mins}m`)) : null,
       S.focusSession ? h('button', { class: 'icon on', onclick: () => api.call('focus:end'), title: `Focus${S.focusSession.jobNumber ? ' on ' + S.focusSession.jobNumber : ''}: click to end`, 'aria-label': 'End focus session' },
@@ -83,6 +87,13 @@ function sidebar() {
       h('span', { class: 'ico ico-' + (S.bw.unlocked ? 'unlock' : 'lock') })),
       S.update.status === 'ready' ? h('button', { class: 'primary', onclick: () => api.call('update:install'), title: `Restart to update (${S.update.version})` }, '⟳') : null));
     return out;
+  }
+  if (run) {
+    out.push(h('div', { class: 'timerpill' },
+      h('span', { class: 'ico ico-timer', 'aria-hidden': 'true' }),
+      h('button', { class: 'link', onclick: () => goJob(run.jobSysId), title: 'Open the job' }, run.jobNumber),
+      h('span', { class: 'grow', 'data-since': run.start }, shortDur(Date.now() - new Date(run.start))),
+      h('button', { class: 'icon', onclick: () => act(() => api.call('timer:stop')), title: 'Stop the timer', 'aria-label': `Stop the timer on ${run.jobNumber}` }, '■')));
   }
   if (nm) {
     out.push(h('button', { class: 'navbtn small meetingnext' + (live || mins <= 10 ? ' soon' : ''), onclick: () => openApp(nm.online ? 'teams' : 'outlook'), title: nm.title },
@@ -322,11 +333,17 @@ function withOverlay(dialog) {
   dialog.addEventListener('close', () => api.call('overlay', false), { once: true });
 }
 
+// openUnlock() resolves true once the vault is unlocked, false if the dialog is closed without unlocking.
+let unlockWaiters = [];
+let unlockedHere = false;
 function openUnlock() {
   $('unlockerr').textContent = '';
   $('pw').value = '';
-  withOverlay($('unlock'));
+  unlockedHere = false;
+  if (!$('unlock').open) withOverlay($('unlock'));
+  return new Promise((resolve) => unlockWaiters.push(resolve));
 }
+$('unlock').addEventListener('close', () => { const w = unlockWaiters; unlockWaiters = []; for (const r of w) r(unlockedHere); });
 $('unlockform').addEventListener('submit', async (e) => {
   if (e.submitter && e.submitter.value === 'cancel') return;
   e.preventDefault();
@@ -336,6 +353,7 @@ $('unlockform').addEventListener('submit', async (e) => {
   try {
     await api.call('bw:unlock', pw);
     $('pw').value = '';
+    unlockedHere = true;
     $('unlock').close();
   } catch (err) {
     $('unlockerr').textContent = errText(err);
@@ -365,6 +383,30 @@ function askForm(title, fields) {
     const first = Object.values(inputs)[0];
     if (first) { first.focus(); if (first.select) first.select(); }
   });
+}
+
+/** A question with a few answers as buttons; resolves the chosen value, or null if dismissed. The first answer is the default. */
+function askChoice(title, text, choices) {
+  return new Promise((resolve) => {
+    const d = $('askdialog');
+    d.replaceChildren(h('form', { method: 'dialog' }, h('h2', {}, title), h('p', {}, text),
+      h('div', { class: 'row' }, ...choices.map(([v, label], i) => h('button', { value: v, class: i === 0 ? 'primary' : '', autofocus: i === 0 }, label)))));
+    d.classList.add('choice');
+    d.addEventListener('close', () => { d.classList.remove('choice'); resolve(choices.some(([v]) => v === d.returnValue) ? d.returnValue : null); }, { once: true });
+    d.returnValue = '';
+    withOverlay(d);
+  });
+}
+
+// The timer kept running while you were away: keep that time, or take it off.
+let awayAsked = null;
+function awayPrompt() {
+  const a = S.away;
+  if (!a || awayAsked === a.since || $('askdialog').open || $('unlock').open) return;
+  awayAsked = a.since;
+  askChoice(`Still on ${a.jobNumber}?`, `You were away for ${a.minutes} min while the timer was running.`,
+    [['keep', 'Keep the time'], ['remove', `Remove ${a.minutes} min`], ['stop', `Remove ${a.minutes} min and stop`]])
+    .then((c) => api.call('away:resolve', c || 'keep'));
 }
 
 api.on('group-rename', async (id) => {

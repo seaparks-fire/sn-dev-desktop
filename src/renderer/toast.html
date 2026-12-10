@@ -14,10 +14,13 @@
   #t.light.error { background: #fde2e2; color: #9b1c1c; }
   #msg { flex: 1; word-break: break-word; }
   #x { opacity: .6; font-size: 12px; }
+  #act { font: inherit; font-weight: 600; border: 1px solid currentColor; border-radius: 6px; background: none; color: #3ecf8e; padding: 1px 10px; cursor: pointer; }
+  #t.light #act { color: #0b7a4b; }
+  #act[hidden] { display: none; }
 </style>
 </head>
 <body>
-<div id="t" role="status" aria-live="polite"><span id="msg"></span><span id="x" aria-hidden="true">✕</span></div>
+<div id="t" role="status" aria-live="polite"><span id="msg"></span><button id="act" hidden></button><span id="x" aria-hidden="true">✕</span></div>
 <script src="toast.js"></script>
 </body>
 </html>
