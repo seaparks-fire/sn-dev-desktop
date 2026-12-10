@@ -27,7 +27,15 @@ export async function run(ctx: any) {
   // Calls a main-process handler through the app UI's own bridge, exactly as a click would.
   const call = (ch: string, ...args: unknown[]) => ui(`sndd.call(${JSON.stringify(ch)}, ...${JSON.stringify(args)})`);
   const tryCall = (ch: string, ...args: unknown[]) => ui(`sndd.call(${JSON.stringify(ch)}, ...${JSON.stringify(args)}).then((v) => ({ ok: v }), (e) => ({ error: String(e.message) }))`);
-  const shot = async (name: string, wc = ctx.win.webContents) => fs.writeFileSync(path.join(out, `${name}.png`), (await wc.capturePage()).toPNG());
+  // Screenshots are diagnostics only: the compositor can refuse a capture on a virtual display, so retry once and never fail the run.
+  const shot = async (name: string, wc = ctx.win.webContents) => {
+    for (let i = 0; i < 2; i++) {
+      try { fs.writeFileSync(path.join(out, `${name}.png`), (await wc.capturePage()).toPNG()); return; } catch (e) {
+        if (i) console.warn(`screenshot ${name} skipped: ${(e as Error).message}`);
+        await sleep(500);
+      }
+    }
+  };
   const step = async (name: string, fn: () => Promise<unknown>) => {
     try { r[name] = await fn(); } catch (e) { r[name] = { error: (e as Error).message }; }
   };
