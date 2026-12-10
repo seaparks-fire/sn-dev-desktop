@@ -65,10 +65,35 @@ function briefing(now) {
     h('div', { class: 'toolbar', style: 'margin:0' }, ...facts),
     next ? h('div', { class: 'nextup' }, h('span', { class: 'section-label' }, 'Start with'), ' ',
       h('button', { class: 'link', onclick: () => goJob(next.sysId) }, next.number), ' ', next.shortDescription, ' ',
-      running() && running().jobSysId === next.sysId ? null : h('button', { onclick: () => act(() => api.call('timer:start', next.sysId)) }, '▶ Start timer'))
+      S.focusSession ? null : focusButtons(next.sysId))
       : nextTodo ? h('div', { class: 'nextup' }, h('span', { class: 'section-label' }, 'Start with'), ' ', nextTodo.text)
         : S.jobs.length ? null : h('div', { class: 'muted' }, 'Nothing urgent. Good time for focused dev work.'));
 }
+
+/** Shown until the basics are configured, so a half-set-up app says what's missing instead of failing quietly. */
+function setupCard() {
+  const todo = [];
+  if (S.cfg.envs.some((e) => /YOUR-/i.test(e.url))) todo.push(['Set your TEST and PROD addresses', 'envs']);
+  if (S.cfg.envs.some((e) => !e.bitwardenItem)) todo.push(['Add a Bitwarden item to every environment', 'envs']);
+  if (!S.cfg.snUtilsPath) todo.push(['Point the app at your SN Utils folder', 'browser']);
+  if (/\/projects\/?$/.test(S.cfg.claudeProjectUrl)) todo.push(['Paste your Claude Project\'s address', 'claude']);
+  if (!todo.length) return null;
+  return h('div', { class: 'card warn' }, h('div', { class: 'section-label' }, 'Finish setting up'),
+    h('ul', { class: 'plain' }, ...todo.map(([text, sec]) => h('li', {}, '• ', text, ' ', h('button', { class: 'link plain', onclick: () => { UI.optionsSection = sec; UI.optionsQuery = ''; api.call('show', 'settings'); } }, 'Open')))),
+    h('div', {}, h('button', { onclick: () => { UI.optionsSection = 'selftest'; api.call('show', 'settings'); api.call('selftest'); } }, 'Run self-test')));
+}
+
+/** The job you were last timing today, for picking up after a meeting. */
+function lastTimedJob() {
+  const today = dayKey(new Date());
+  const last = [...S.store.time].reverse().find((e) => e.end && dayKey(new Date(e.start)) === today);
+  return last && allJobs().find((j) => j.sysId === last.jobSysId);
+}
+
+const focusButtons = (sysId) => [
+  h('button', { onclick: () => act(() => api.call('focus:start', S.cfg.focusMinutes, sysId)), title: 'Start the timer and silence alerts' }, `Focus ${S.cfg.focusMinutes} min`),
+  h('button', { onclick: () => act(() => api.call('focus:start', S.cfg.focusLongMinutes, sysId)) }, `${S.cfg.focusLongMinutes} min`),
+];
 
 function cloneWarnings() {
   const today0 = new Date(dayKey(new Date()));
@@ -128,6 +153,7 @@ PAGES.today = function () {
   const textBtn = (kind, label) => h('button', { onclick: async () => { UI.todayText = { title: label, text: await api.call('text', kind) }; render(true); } }, label);
 
   return [
+    setupCard(),
     briefing(now),
     h('div', { class: 'split' },
       h('div', { class: 'list col' },
@@ -145,7 +171,9 @@ PAGES.today = function () {
       h('div', { class: 'detail col' },
         h('div', { class: 'card' }, h('div', { class: 'section-label' }, 'Timer'),
           r ? h('div', { class: 'toolbar', style: 'margin:0' }, h('button', { class: 'link', onclick: () => goJob(r.jobSysId) }, r.jobNumber), h('span', { 'data-start': r.start, class: 'big' }, fmtDur(Date.now() - new Date(r.start))), h('button', { onclick: () => act(() => api.call('timer:stop')) }, '■ Stop'))
-            : h('div', { class: 'muted' }, 'No timer running. Start one from a job.'),
+            : lastTimedJob() ? h('div', { class: 'toolbar', style: 'margin:0' }, h('span', { class: 'muted' }, 'Back from a meeting?'),
+              h('button', { class: 'primary', onclick: () => act(() => api.call('timer:start', lastTimedJob().sysId)) }, `▶ Resume ${lastTimedJob().number}`))
+              : h('div', { class: 'muted' }, 'No timer running. Start one from a job.'),
           h('div', { class: 'section-label' }, `Today · ${fmtDur(loggedToday)}`),
           todayTotals.length ? h('dl', { class: 'kv' }, ...todayTotals.flatMap((t) => [h('dt', {}, t.jobNumber), h('dd', {}, fmtDur(t.ms))])) : h('div', { class: 'muted' }, 'Nothing logged yet.')),
         h('div', { class: 'card' }, h('div', { class: 'section-label' }, 'Summaries'),
@@ -211,7 +239,8 @@ function jobDetail(j) {
       h('button', { class: 'primary', onclick: () => act(() => api.call('work:open', j.sysId, S.cfg.workEnv)) }, `Open in ${S.cfg.workEnv}`),
       r && r.jobSysId === j.sysId
         ? h('button', { onclick: () => act(() => api.call('timer:stop')) }, '■ Stop ', h('span', { 'data-start': r.start }, fmtDur(Date.now() - new Date(r.start))))
-        : h('button', { onclick: () => act(() => api.call('timer:start', j.sysId)) }, '▶ Start timer')),
+        : h('button', { onclick: () => act(() => api.call('timer:start', j.sysId)) }, '▶ Start timer'),
+      S.focusSession ? null : focusButtons(j.sysId)),
     h('div', { class: 'toolbar', style: 'margin:0' },
       h('button', { class: 'claude', onclick: () => act(() => api.call('work:analyse', j.sysId, 'analyse')) }, 'Analyse with Claude'),
       h('button', { class: 'claude', onclick: () => act(() => api.call('work:analyse', j.sysId, 'tests')) }, 'Draft test steps'),

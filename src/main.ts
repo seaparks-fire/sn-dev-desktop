@@ -2,7 +2,7 @@ import path from 'path';
 import fs from 'fs';
 import {
   app, BrowserWindow, WebContentsView, ipcMain, session, shell, clipboard, Notification, powerMonitor, globalShortcut,
-  dialog, Menu, Tray, nativeImage, nativeTheme,
+  dialog, Menu, Tray, nativeImage, nativeTheme, screen,
 } from 'electron';
 import { loadConfig, saveConfig, configPath, Config, Env } from './config';
 import { SCHEMA, DEFAULTS, SettingKey, validate, validateEnvs, parseAccelerator, matches, toElectronAccelerator, ShortcutAction, SHORTCUT_ACTIONS } from './settings';
@@ -71,6 +71,7 @@ const state = {
   message: null as string | null,
   atf: null as null | { env: string; suite: string; pct: number; status: string; result?: unknown; error?: string },
   selfTest: null as null | { running: boolean; results: { env: string; checks: Check[] }[] },
+  focusSession: null as null | { until: string; minutes: number; jobNumber?: string },
 };
 
 // ---------- helpers ----------
@@ -94,7 +95,10 @@ function push(message?: string | null) {
   setImmediate(() => {
     pushQueued = false;
     if (win.isDestroyed()) return;
-    const { history: _h, session: _s, ...storeLite } = store.data;
+    const { history: _h, session: _s, ...rest } = store.data;
+    // Only the last fortnight of time entries is needed on screen (weekly text is built here).
+    const since = new Date(Date.now() - 14 * 86400_000).toISOString();
+    const storeLite = { ...rest, time: rest.time.filter((t) => !t.end || t.start >= since) };
     win.webContents.send('state', {
       ...state,
       prod: !!envById(state.env)?.prod,
@@ -252,7 +256,34 @@ function appVisible(name: WebAppName) {
 
 function muted() {
   const m = store.data.notify.muteUntil;
-  return !!m && Date.now() < new Date(m).getTime();
+  if (m && Date.now() < new Date(m).getTime()) return true;
+  if (state.focusSession && cfg.focusSilences) return true;
+  if (cfg.quietOutsideHours) {
+    const now = new Date();
+    const weekend = now.getDay() === 0 || now.getDay() === 6;
+    if ((cfg.quietWeekends && weekend) || now.getHours() < cfg.workStartHour || now.getHours() >= cfg.workEndHour) return true;
+  }
+  return false;
+}
+
+// ---------- focus sessions ----------
+
+let focusTimer: NodeJS.Timeout | null = null;
+function startFocus(minutes: number, sysId?: string) {
+  const job = sysId ? allJobs().find((j) => j.sysId === sysId) : undefined;
+  if (job) { stopTimer(); store.data.time.push({ jobSysId: job.sysId, jobNumber: job.number, start: new Date().toISOString() }); store.save(); }
+  state.focusSession = { until: new Date(Date.now() + minutes * 60_000).toISOString(), minutes, jobNumber: job?.number };
+  if (focusTimer) clearTimeout(focusTimer);
+  focusTimer = setTimeout(() => endFocus(true), minutes * 60_000);
+  push(`Focus for ${minutes} min${job ? ` on ${job.number}` : ''}.${cfg.focusSilences ? ' Alerts are silenced until it ends.' : ''}`);
+}
+function endFocus(finished: boolean) {
+  if (focusTimer) clearTimeout(focusTimer);
+  focusTimer = null;
+  const s = state.focusSession;
+  state.focusSession = null;
+  if (finished && s) notify('jobs', 'Focus session done', `${s.minutes} min${s.jobNumber ? ` on ${s.jobNumber}` : ''}. Take a break, then pick the next thing.`, () => void show('today'), true);
+  push();
 }
 
 type NotifyKind = 'outlook' | 'teams' | 'claude' | 'jobs';
@@ -261,9 +292,9 @@ const NOTIFY_KEYS: Record<NotifyKind, ['notifyOutlook' | 'notifyTeams' | 'notify
 };
 
 /** One place for every desktop alert: respects mute, per-kind on/off and the chosen sound. */
-function notify(kind: NotifyKind, title: string, body: string, onClick?: () => void): boolean {
+function notify(kind: NotifyKind, title: string, body: string, onClick?: () => void, force = false): boolean {
   const [onKey, soundKey] = NOTIFY_KEYS[kind];
-  if (!cfg[onKey] || muted()) return false;
+  if (!force && (!cfg[onKey] || muted())) return false;
   const sound = cfg[soundKey];
   const silent = sound !== 'system';
   if (isSmoke()) smoke.notifications.push({ kind, title, body, silent });
@@ -288,8 +319,13 @@ function focusWindow() {
   win.focus();
 }
 
+const recentNotes = new Map<WebAppName, number[]>();
 function onWebAppNotification(name: WebAppName, n: { title: string; body: string }) {
   const id = newId();
+  // A page can't flood you: at most 8 alerts a minute per app (badges still count).
+  const times = (recentNotes.get(name) ?? []).filter((t) => Date.now() - t < 60_000);
+  recentNotes.set(name, [...times, Date.now()]);
+  if (times.length >= 8) { if (!titleCounts.has(name)) unread[name]++; push(); return id; }
   if (!titleCounts.has(name) && !appVisible(name)) { unread[name]++; push(); }
   if (cfg.quietWhenVisible && appVisible(name)) return id;
   notify(name, n.title || (name === 'teams' ? 'Teams' : name === 'outlook' ? 'Outlook' : 'Claude'), n.body, () => {
@@ -311,7 +347,7 @@ let panelAnim: number | null = null; // current width while sliding
 
 function panelWidth() {
   const [w] = win ? win.getContentSize() : [1440];
-  const max = Math.max(320, w - L.sidebar - 420);
+  const max = Math.max(320, w - px(L.sidebar) - 420);
   return Math.round(Math.min(max, Math.max(320, store.data.panel.width || cfg.panelWidth)));
 }
 
@@ -365,6 +401,11 @@ function visibleMainView(): WebContentsView | undefined {
   return undefined;
 }
 
+/** Strip sizes in window pixels: the app UI is zoomed by "Interface size", so its strips are too. */
+function px(n: number) {
+  return Math.round(n * (cfg.uiScale / 100));
+}
+
 function layout() {
   if (!win || win.isDestroyed()) return;
   const [w, h] = win.getContentSize();
@@ -372,17 +413,17 @@ function layout() {
   const hide = state.overlay || state.dragging;
   const pw = panelAnim ?? (p.open ? panelWidth() : 0);
   const panelOn = pw > 0 && !hide;
-  const mainX = L.sidebar + (p.side === 'left' ? pw : 0);
-  const mainW = Math.max(0, w - L.sidebar - pw);
+  const mainX = px(L.sidebar) + (p.side === 'left' ? pw : 0);
+  const mainW = Math.max(0, w - px(L.sidebar) - pw);
 
   const main = hide ? undefined : visibleMainView();
   const panelView = panelOn && p.app !== state.section ? appViews.get(p.app) : undefined;
   for (const v of [...tabs.views(), ...appViews.values()]) v.setVisible(v === main || v === panelView);
-  const top = state.section === 'browser' ? browserTop() : L.header;
+  const top = px(state.section === 'browser' ? browserTop() : L.header);
   if (main) main.setBounds({ x: mainX, y: top, width: mainW, height: Math.max(0, h - top) });
   if (panelView) {
-    const x = p.side === 'right' ? w - pw + L.handle : L.sidebar;
-    panelView.setBounds({ x, y: L.panelHead, width: Math.max(0, pw - L.handle), height: Math.max(0, h - L.panelHead) });
+    const x = p.side === 'right' ? w - pw + px(L.handle) : px(L.sidebar);
+    panelView.setBounds({ x, y: px(L.panelHead), width: Math.max(0, pw - px(L.handle)), height: Math.max(0, h - px(L.panelHead)) });
   }
   tabs.touch(main);
   for (const [n, v] of appViews) if (v === main || v === panelView) appLastUsed.set(n, Date.now());
@@ -668,7 +709,7 @@ function applySetting(key: SettingKey) {
     case 'shortcuts': compileShortcuts(); break;
     case 'quickAddShortcut': registerQuickAdd(); break;
     case 'theme': nativeTheme.themeSource = cfg.theme; break;
-    case 'uiScale': win.webContents.setZoomFactor(cfg.uiScale / 100); break;
+    case 'uiScale': win.webContents.setZoomFactor(cfg.uiScale / 100); layout(); break;
     case 'spellcheck': case 'spellcheckLanguage':
       for (const v of [...tabs.views(), ...appViews.values()]) {
         v.webContents.session.setSpellCheckerEnabled(cfg.spellcheck);
@@ -772,7 +813,9 @@ function pruneHistory() {
 
 // ---------- IPC ----------
 
+const handlers = new Map<string, (...args: any[]) => unknown>();
 function handle(channel: string, fn: (...args: any[]) => unknown) {
+  handlers.set(channel, fn);
   ipcMain.handle(channel, (_e, ...args) => fn(...args));
 }
 
@@ -826,7 +869,10 @@ function registerIpc() {
     const env = envById(state.env)!;
     const a = resolveAddress(env.url, text);
     if (!a) return;
-    if ('url' in a) return tabs.go(env.id, a.url);
+    if ('url' in a) {
+      if (!tabs.allowedHost(env, a.url)) { openExternal(a.url); return push(`Opened ${new URL(a.url).host} in your browser: ${env.id} tabs stay on ${env.id}.`); }
+      return tabs.go(env.id, a.url);
+    }
     const hit = await withSn(env.id, (sn) => findSysId(sn, a.sysId));
     if (!hit) throw new Error(`No record with sys_id ${a.sysId} on ${env.id}`);
     return tabs.go(env.id, `${env.url}/${hit.table}.do?sys_id=${a.sysId}`);
@@ -939,6 +985,11 @@ function registerIpc() {
   handle('notify:menu', () => {
     const until = (w: 'hour' | 'tomorrow' | null) => () => void ipcInvoke('notify:mute', w);
     Menu.buildFromTemplate([
+      ...(state.focusSession ? [{ label: 'End focus session', click: () => endFocus(false) }] : [
+        { label: `Focus for ${cfg.focusMinutes} min`, click: () => startFocus(cfg.focusMinutes) },
+        { label: `Focus for ${cfg.focusLongMinutes} min`, click: () => startFocus(cfg.focusLongMinutes) },
+      ]),
+      { type: 'separator' as const },
       ...(muted() ? [{ label: 'Turn notifications back on', click: until(null) }, { type: 'separator' as const }] : []),
       { label: 'Mute for 1 hour', click: until('hour') },
       { label: 'Mute until tomorrow 8 am', click: until('tomorrow') },
@@ -946,10 +997,12 @@ function registerIpc() {
       { label: 'Notification options…', click: () => { win.webContents.send('shortcut', 'options:notify'); void show('settings'); } },
     ]).popup({ window: win });
   });
+  handle('focus:start', (minutes: number, sysId?: string) => startFocus(Math.max(1, Math.min(240, Number(minutes) || cfg.focusMinutes)), sysId));
+  handle('focus:end', () => endFocus(false));
   handle('notify:test', (kind: NotifyKind) => notify(kind, 'Test notification', `This is how ${kind === 'jobs' ? 'job' : kind} alerts will look and sound.`) || push('That notification type is off (or muted)'));
   ipcMain.handle('webapp:notify', (e, n: { title: string; body: string; tag: string }) => {
     const name = [...appViews].find(([, v]) => v.webContents === e.sender)?.[0];
-    return name ? onWebAppNotification(name, n) : null;
+    return name ? onWebAppNotification(name, { title: String(n?.title ?? '').slice(0, 200), body: String(n?.body ?? '').slice(0, 500) }) : null;
   });
 
   // My work
@@ -1183,8 +1236,7 @@ function registerIpc() {
 
 /** Run one of our own IPC handlers from the main process (used by native menus). */
 function ipcInvoke(channel: string, ...args: unknown[]) {
-  const h = (ipcMain as unknown as { _invokeHandlers: Map<string, (e: unknown, ...a: unknown[]) => unknown> })._invokeHandlers?.get(channel);
-  return h ? h({}, ...args) : undefined;
+  return Promise.resolve(handlers.get(channel)?.(...args)).catch((e) => push(String((e as Error).message)));
 }
 
 // ---------- start ----------
@@ -1194,7 +1246,14 @@ app.on('second-instance', () => focusWindow());
 app.setAppUserModelId(APP_ID); // Windows only shows toasts for apps with an id
 
 app.whenReady().then(async () => {
-  cfg = loadConfig();
+  try {
+    cfg = loadConfig();
+  } catch (e) {
+    dialog.showErrorBox('SN Dev Desktop: config problem', `${(e as Error).message}\n\nFix it in:\n${configPath()}\n\nThe app will open the file for you, then close.`);
+    if (!isSmoke()) await shell.openPath(configPath());
+    app.exit(1);
+    return;
+  }
   bw = new Bitwarden(cfg.bwPath);
   store = new Store(path.join(app.getPath('userData'), 'local.json'));
   if (!store.data.panel.width) store.data.panel.width = cfg.panelWidth;
@@ -1208,7 +1267,13 @@ app.whenReady().then(async () => {
     state.lastSync = saved.lastSync;
   } catch { /* first run */ }
 
-  const wb = store.data.window;
+  // A remembered position on a monitor that's no longer plugged in would open the window off-screen.
+  let wb = store.data.window;
+  if (wb && wb.x !== undefined && wb.y !== undefined) {
+    const area = screen.getDisplayMatching({ x: wb.x, y: wb.y, width: wb.width, height: wb.height }).workArea;
+    const visible = wb.x < area.x + area.width - 100 && wb.x + wb.width > area.x + 100 && wb.y < area.y + area.height - 100 && wb.y > area.y - 20;
+    if (!visible) wb = { ...wb, x: undefined, y: undefined };
+  }
   win = new BrowserWindow({
     width: wb?.width ?? 1440,
     height: wb?.height ?? 900,

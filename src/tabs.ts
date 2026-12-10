@@ -122,7 +122,8 @@ export class EnvTabs {
 
   async newTab(envId: string, url?: string, opts: { after?: string; background?: boolean; groupId?: string } = {}): Promise<Tab> {
     const env = this.env(envId);
-    const tab: Tab = { id: newId(), env: env.id, view: null, title: env.id, url: url ?? env.url, lastUsed: Date.now(), zoom: 0, loading: true, groupId: opts.groupId };
+    const zoom = Math.log(this.d.cfg.defaultZoom / 100) / Math.log(1.2); // Chromium zoom levels are powers of 1.2
+    const tab: Tab = { id: newId(), env: env.id, view: null, title: env.id, url: url ?? env.url, lastUsed: Date.now(), zoom: Math.round(zoom * 100) / 100, loading: true, groupId: opts.groupId };
     const i = opts.after ? this.tabs.findIndex((t) => t.id === opts.after) : -1;
     if (i >= 0) {
       tab.groupId ??= this.tabs[i].groupId;
@@ -314,7 +315,7 @@ export class EnvTabs {
   zoom(envId: string, how: 'in' | 'out' | 'reset') {
     const t = this.activeTab(envId);
     if (!t?.view) return;
-    t.zoom = how === 'reset' ? 0 : Math.max(-3, Math.min(5, t.zoom + (how === 'in' ? 0.5 : -0.5)));
+    t.zoom = how === 'reset' ? Math.log(this.d.cfg.defaultZoom / 100) / Math.log(1.2) : Math.max(-3, Math.min(5, t.zoom + (how === 'in' ? 0.5 : -0.5)));
     t.view.webContents.setZoomLevel(t.zoom);
     this.d.onSessionChange();
   }
@@ -372,7 +373,8 @@ export class EnvTabs {
     if (this.sessionsReady.has(env.id)) return;
     this.sessionsReady.add(env.id);
     const ses = session.fromPartition(partitionFor(env));
-    ses.setSpellCheckerLanguages(['en-AU']);
+    ses.setSpellCheckerEnabled(this.d.cfg.spellcheck);
+    ses.setSpellCheckerLanguages([this.d.cfg.spellcheckLanguage]);
     ses.on('will-download', (_e, item) => {
       const dl: Download = { id: newId(), file: item.getFilename(), path: '', state: 'progressing', received: 0, total: item.getTotalBytes(), at: new Date().toISOString() };
       item.setSavePath(uniquePath(path.join(app.getPath('downloads'), item.getFilename())));
@@ -406,7 +408,7 @@ export class EnvTabs {
     if (tab.view) return;
     const env = this.env(tab.env);
     await this.prepareSession(env);
-    const view = new WebContentsView({ webPreferences: { partition: partitionFor(env), spellcheck: true } });
+    const view = new WebContentsView({ webPreferences: { partition: partitionFor(env), spellcheck: this.d.cfg.spellcheck } });
     const wc = view.webContents;
     tab.view = view;
     tab.loading = true;
@@ -432,6 +434,11 @@ export class EnvTabs {
     };
     wc.on('will-navigate', (e) => lock(e, e.url));
     wc.on('will-redirect', (e) => { if (e.isMainFrame) lock(e, e.url); });
+    // Popups (reference lookups) keep their opener but get the same rules: no other sites, no further popups.
+    wc.on('did-create-window', (child) => {
+      child.webContents.on('will-navigate', (e) => lock(e, e.url));
+      child.webContents.setWindowOpenHandler(({ url }) => { if (!this.allowedHost(env, url)) this.d.openExternal(url); return { action: 'deny' }; });
+    });
     wc.on('before-input-event', (e, input) => {
       const s = this.d.matchShortcut(input);
       if (!s) return;
@@ -452,8 +459,9 @@ export class EnvTabs {
     wc.on('found-in-page', (_e, r) => this.d.win.webContents.send('found', { active: r.activeMatchOrdinal, total: r.matches }));
     wc.on('context-menu', (_e, p) => this.contextMenu(tab, env, p));
     if (env.prod) {
-      // Covers the classic UI and forms inside the Next Experience iframe.
+      // Covers the classic UI and forms inside the Next Experience iframe. Checked per load, so the option applies live.
       wc.on('did-frame-finish-load', () => {
+        if (!this.d.cfg.prodGuard) return;
         for (const f of wc.mainFrame.framesInSubtree) f.executeJavaScript(PROD_GUARD).catch(() => undefined);
       });
     }
@@ -562,6 +570,7 @@ export class EnvTabs {
     const env = this.env(tab.env);
     const wc = tab.view?.webContents;
     if (!wc || !this.d.bw.unlocked || !env.bitwardenItem || this.autofillPaused.has(env.id)) return;
+    if (!this.d.cfg.autoLogin || env.autoLogin === false) return;
     let host = '';
     try { host = new URL(wc.getURL()).host; } catch { return; }
     if (host !== new URL(env.url).host) return; // never fill another site's form

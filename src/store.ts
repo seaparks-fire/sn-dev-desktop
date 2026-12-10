@@ -53,10 +53,14 @@ const EMPTY: Data = { todos: [], focus: [], time: [], notes: {}, closed: [], ale
 export class Store {
   data: Data;
   constructor(private file: string) {
+    let text: string | null = null;
+    try { text = fs.readFileSync(file, 'utf8'); } catch { /* first run */ }
     try {
-      const saved = JSON.parse(fs.readFileSync(file, 'utf8'));
+      const saved = JSON.parse(text ?? '{}');
       this.data = { ...structuredClone(EMPTY), ...saved, notify: { ...EMPTY.notify, ...saved.notify }, panel: { ...EMPTY.panel, ...saved.panel } };
     } catch {
+      // Unreadable file: keep a copy rather than silently losing your to-dos and notes.
+      if (text) fs.copyFileSync(file, `${file}.corrupt-${Date.now()}`);
       this.data = structuredClone(EMPTY);
     }
   }

@@ -86,6 +86,7 @@ export const DEFAULTS = {
   historyDays: 90,
   snUtilsPath: null as string | null,
   // Bitwarden
+  promptUnlockOnStart: true,
   bwPath: 'bw',
   autoLockMinutes: 30,
   lockOnScreenLock: true,
@@ -102,6 +103,9 @@ export const DEFAULTS = {
   focusLimit: 3,
   weekStartsOn: 'mon' as 'mon' | 'sun',
   standupSkipWeekend: true,
+  focusMinutes: 25,
+  focusLongMinutes: 50,
+  focusSilences: true,
   // Side panel
   panelSide: 'right' as 'left' | 'right',
   panelWidth: 480,
@@ -119,6 +123,10 @@ export const DEFAULTS = {
   soundVolume: 80,
   quietWhenVisible: true,
   showBadges: true,
+  quietOutsideHours: false,
+  workStartHour: 8,
+  workEndHour: 17,
+  quietWeekends: true,
   // Outlook & Teams
   outlookUrl: 'https://outlook.office.com/mail/',
   teamsUrl: 'https://teams.microsoft.com/',
@@ -200,7 +208,8 @@ export const SCHEMA: { id: string; title: string; items: SettingDef[] }[] = [
     { key: 'snUtilsPath', label: 'SN Utils folder', type: 'path', restart: true, help: 'A copy of the SN Utils extension folder (the one with manifest.json).' },
   ] },
   { id: 'bitwarden', title: 'Bitwarden', items: [
-    { key: 'bwPath', label: 'Bitwarden CLI', type: 'path', help: 'bw.exe, or just "bw" if it\'s on your PATH.' },
+    { key: 'promptUnlockOnStart', label: 'Ask me to unlock when the app starts', type: 'bool' },
+    { key: 'bwPath', label: 'Bitwarden CLI', type: 'path', restart: true, help: 'bw.exe, or just "bw" if it\'s on your PATH.' },
     { key: 'autoLockMinutes', label: 'Lock after inactivity', type: 'number', min: 1, max: 480, unit: 'min' },
     { key: 'lockOnScreenLock', label: 'Lock when Windows locks', type: 'bool' },
   ] },
@@ -218,6 +227,9 @@ export const SCHEMA: { id: string; title: string; items: SettingDef[] }[] = [
     { key: 'focusLimit', label: 'Focus items', type: 'number', min: 1, max: 10 },
     { key: 'weekStartsOn', label: 'Week starts on', type: 'select', options: [['mon', 'Monday'], ['sun', 'Sunday']] },
     { key: 'standupSkipWeekend', label: 'On Mondays, "yesterday" means Friday', type: 'bool' },
+    { key: 'focusMinutes', label: 'Focus session', type: 'number', min: 5, max: 120, step: 5, unit: 'min' },
+    { key: 'focusLongMinutes', label: 'Long focus session', type: 'number', min: 10, max: 240, step: 5, unit: 'min' },
+    { key: 'focusSilences', label: 'Silence alerts during a focus session', type: 'bool', help: 'You get one chime when it ends.' },
   ] },
   { id: 'panel', title: 'Side panel', items: [
     { key: 'panelSide', label: 'Dock on the', type: 'select', options: [['right', 'Right'], ['left', 'Left']] },
@@ -237,6 +249,10 @@ export const SCHEMA: { id: string; title: string; items: SettingDef[] }[] = [
     { key: 'soundVolume', label: 'Sound volume', type: 'number', min: 0, max: 100, step: 10, unit: '%', help: 'For the built-in sounds. "Windows sound" follows Windows.' },
     { key: 'quietWhenVisible', label: 'No alerts for the app you\'re looking at', type: 'bool' },
     { key: 'showBadges', label: 'Unread badges in the sidebar', type: 'bool' },
+    { key: 'quietOutsideHours', label: 'No alerts outside my work hours', type: 'bool' },
+    { key: 'workStartHour', label: 'Work starts', type: 'number', min: 0, max: 23, unit: ':00' },
+    { key: 'workEndHour', label: 'Work ends', type: 'number', min: 1, max: 24, unit: ':00' },
+    { key: 'quietWeekends', label: 'No alerts on weekends', type: 'bool', help: 'Only when "outside my work hours" is on.' },
   ] },
   { id: 'apps', title: 'Outlook & Teams', items: [
     { key: 'outlookUrl', label: 'Outlook address', type: 'url', restart: true },

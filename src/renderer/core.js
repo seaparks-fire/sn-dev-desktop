@@ -175,6 +175,8 @@ function render(force) {
 }
 
 // Ticking clocks (timer, elapsed) without full re-renders.
+const fmtLeft = (ms) => { const t = Math.max(0, Math.round(ms / 1000)); return `${Math.floor(t / 60)}:${String(t % 60).padStart(2, '0')}`; };
 setInterval(() => {
   for (const el of document.querySelectorAll('[data-start]')) el.textContent = fmtDur(Date.now() - new Date(el.dataset.start));
+  for (const el of document.querySelectorAll('[data-until]')) el.textContent = fmtLeft(new Date(el.dataset.until) - Date.now());
 }, 1000);

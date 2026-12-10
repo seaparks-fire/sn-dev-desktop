@@ -37,7 +37,8 @@ function paletteItems(raw) {
   if (/^[a-z0-9_]+\.(list|do|form|config)$/i.test(raw.trim())) {
     add('Open', `${raw.trim()} in ${S.env}`, () => act(async () => { await api.call('show', 'browser'); await api.call('address', raw.trim()); }), { always: true });
   }
-  if (raw.trim().length > 2) add('Add', `To-do: ${raw.trim()}`, () => act(() => api.call('todo:add', raw.trim())), { hint: 'Enter adds it to Today', always: q.length > 0 && !/^\S+$/.test(raw.trim()) });
+  // Adding a to-do comes last unless it reads like a sentence and nothing else matches well.
+  if (raw.trim().length > 2) out.push({ group: 'Add', label: `To-do: ${raw.trim()}`, run: () => act(() => api.call('todo:add', raw.trim())), hint: 'Adds it to Today', s: /\s/.test(raw.trim()) ? 15 : 0.5 });
 
   // Commands.
   const sc = S.cfg.shortcuts;
@@ -62,6 +63,22 @@ function paletteItems(raw) {
   cmd('Stop timer', () => api.call('timer:stop'), 'time');
   cmd('Run self-test', () => { UI.optionsSection = 'selftest'; api.call('show', 'settings'); api.call('selftest'); }, 'diagnose check');
   cmd('Toggle bookmarks bar', () => api.call('key', { ctrl: true, shift: true, alt: false, code: 'KeyB', key: 'B' }), 'bookmarks');
+
+  cmd(`Focus for ${S.cfg.focusMinutes} min`, () => api.call('focus:start', S.cfg.focusMinutes), 'pomodoro concentrate deep work');
+  cmd(`Focus for ${S.cfg.focusLongMinutes} min`, () => api.call('focus:start', S.cfg.focusLongMinutes), 'pomodoro concentrate deep work');
+  if (S.focusSession) cmd('End focus session', () => api.call('focus:end'), 'stop');
+
+  // The job you're looking at in My work.
+  const sel = [...S.jobs, ...S.queue].find((j) => j.sysId === UI.selectedJob);
+  if (sel) {
+    const jc = (label, run, keywords) => add(`Selected job · ${sel.number}`, label, run, { keywords: `${sel.number} ${keywords}` });
+    jc('Analyse with Claude', () => api.call('work:analyse', sel.sysId, 'analyse'), 'claude requirements');
+    jc('Draft test steps with Claude', () => api.call('work:analyse', sel.sysId, 'tests'), 'claude atf testing');
+    jc('Draft an update with Claude', () => api.call('work:analyse', sel.sysId, 'worknote'), 'claude work note comment');
+    jc(`Open in ${S.cfg.workEnv}`, () => api.call('work:open', sel.sysId, S.cfg.workEnv), 'browser');
+    jc('Start timer', () => api.call('timer:start', sel.sysId), 'time');
+    jc(`Focus ${S.cfg.focusMinutes} min on it`, () => api.call('focus:start', S.cfg.focusMinutes, sel.sysId), 'pomodoro');
+  }
 
   // Jobs, tabs, bookmarks, snippets, notes.
   for (const j of [...S.jobs, ...S.queue]) add('Job', `${j.number} ${j.shortDescription}`, () => goJob(j.sysId), { hint: j.state });

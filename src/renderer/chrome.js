@@ -57,7 +57,13 @@ function sidebar() {
     }
   }
   out.push(h('div', { class: 'grow' }));
-  out.push(h('button', { class: 'navbtn small', onclick: () => api.call('notify:menu'), title: 'Mute or test notifications' },
+  if (S.focusSession) {
+    out.push(h('div', { class: 'focusbox' },
+      h('div', {}, h('strong', {}, 'Focus '), h('span', { 'data-until': S.focusSession.until }, fmtLeft(new Date(S.focusSession.until) - Date.now())), ' left'),
+      S.focusSession.jobNumber ? h('div', { class: 'muted tiny' }, S.focusSession.jobNumber) : null,
+      h('button', { onclick: () => api.call('focus:end') }, 'End')));
+  }
+  out.push(h('button', { class: 'navbtn small', onclick: () => api.call('notify:menu'), title: 'Focus, mute or test notifications' },
     h('span', {}, h('span', { class: 'dot', style: `background:${S.muted ? 'var(--warn)' : 'var(--accent)'}` }), S.muted ? `Muted until ${new Date(S.store.notify.muteUntil).toLocaleTimeString('en-AU', { hour: 'numeric', minute: '2-digit' })}` : 'Notifications on')));
   out.push(h('div', { class: 'bw' },
     h('div', {}, h('span', { class: 'dot', style: `background:${S.bw.unlocked ? 'var(--accent)' : 'var(--muted)'}` }), S.bw.unlocked ? 'Bitwarden unlocked' : 'Bitwarden locked'),
@@ -229,7 +235,7 @@ let dragX = null;
 function renderPanel(force) {
   const p = S.store.panel;
   const panel = $('panel');
-  const width = S.panelWidth;
+  const width = S.panelWidth / zoom(); // main works in window pixels; CSS here is zoomed by Interface size
   panel.hidden = !p.open;
   document.documentElement.style.setProperty('--panel-w', `${p.open ? width : 0}px`);
   if (!p.open) return;
@@ -245,25 +251,26 @@ function renderPanel(force) {
   ], force);
   $('panelbody').textContent = S.dragging ? WEB_APP[p.app] : '';
 }
+const zoom = () => (S ? S.cfg.uiScale / 100 : 1);
 api.on('panel-width', (w) => {
-  document.documentElement.style.setProperty('--panel-w', `${w}px`);
+  document.documentElement.style.setProperty('--panel-w', `${w / zoom()}px`);
   $('panel').hidden = w <= 0 && !S.store.panel.open;
 });
 
 // Resizing: web pages swallow mouse events, so they're hidden while you drag and a shield catches the mouse.
 $('handle').addEventListener('mousedown', (e) => {
   e.preventDefault();
-  dragX = { startX: e.clientX, startW: S.panelWidth };
+  dragX = { startX: e.clientX, startW: S.panelWidth / zoom() };
   $('dragshield').hidden = false;
   api.call('panel:drag', true);
 });
 $('dragshield').addEventListener('mousemove', (e) => {
   if (!dragX) return;
   const left = S.store.panel.side === 'left';
-  const w = Math.max(320, Math.min(window.innerWidth - 620, dragX.startW + (left ? e.clientX - dragX.startX : dragX.startX - e.clientX)));
-  S.panelWidth = w;
+  const w = Math.max(320 / zoom(), Math.min(window.innerWidth - 620, dragX.startW + (left ? e.clientX - dragX.startX : dragX.startX - e.clientX)));
+  S.panelWidth = w * zoom();
   document.documentElement.style.setProperty('--panel-w', `${w}px`);
-  api.call('panel:resize', w);
+  api.call('panel:resize', w * zoom());
 });
 $('dragshield').addEventListener('mouseup', () => {
   dragX = null;

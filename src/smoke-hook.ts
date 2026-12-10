@@ -204,6 +204,28 @@ export async function run(ctx: any) {
     await call('notify:test', 'jobs');
     return { suppressed, afterUnmute: ctx.smoke.notifications.length === before + 1 };
   });
+  await step('focusSession', async () => {
+    await call('focus:start', 1, 't1');
+    const started = !!ctx.state.focusSession;
+    const job = ctx.state.focusSession?.jobNumber;
+    const before = ctx.smoke.notifications.length;
+    await call('notify:test', 'jobs');
+    const silenced = ctx.smoke.notifications.length === before;
+    await call('focus:end');
+    await call('timer:stop');
+    return { started, job, silenced, ended: ctx.state.focusSession === null };
+  });
+  await step('quietHours', async () => {
+    const h = new Date().getHours();
+    ctx.cfg.quietOutsideHours = true;
+    ctx.cfg.workStartHour = (h + 2) % 24; // "now" is outside work hours
+    ctx.cfg.workEndHour = (h + 3) % 24 || 24;
+    const before = ctx.smoke.notifications.length;
+    await call('notify:test', 'jobs');
+    const quiet = ctx.smoke.notifications.length === before;
+    ctx.cfg.quietOutsideHours = false;
+    return quiet;
+  });
   await call('panel:close');
 
   // ----- Today, to-dos, timer, notes, closed jobs -----
@@ -229,7 +251,7 @@ export async function run(ctx: any) {
     await sleep(1100);
     await call('timer:start', 'i1');
     await sleep(200);
-    return ctx.store.data.time.map((e: any) => `${e.jobNumber}:${e.end ? 'stopped' : 'running'}`);
+    return ctx.store.data.time.slice(-2).map((e: any) => `${e.jobNumber}:${e.end ? 'stopped' : 'running'}`);
   });
   await step('note', async () => { await call('note:set', 't1', 'Decided: reference qualifier on HR profile.'); return ctx.store.data.notes.t1?.number; });
   await step('texts', async () => ({ standup: await call('text', 'standup'), wrap: await call('text', 'wrap'), week: await call('text', 'week') }));
@@ -308,7 +330,15 @@ export async function run(ctx: any) {
   await ui(`UI.optionsSection = 'shortcuts'; render(true)`);
   await sleep(300);
   await shot('11-options-shortcuts');
-  await call('settings:reset', ['theme', 'syncMinutes', 'shortcuts']);
+  await step('uiScale', async () => {
+    await call('settings:set', 'uiScale', 120);
+    await call('show', 'browser', 'DEV');
+    await sleep(300);
+    const b = ctx.tabs.activeView('DEV').getBounds();
+    const bar = ctx.store.data.bookmarksBar ? 30 : 0;
+    return { y: b.y, expected: Math.round((44 + 34 + 38 + bar) * 1.2), x: b.x, expectedX: Math.round(200 * 1.2) };
+  });
+  await call('settings:reset', ['theme', 'syncMinutes', 'shortcuts', 'uiScale']);
   await step('selftest', async () => {
     await ctx.runSelfTest();
     return ctx.state.selfTest.results.map((x: any) => `${x.env}:${x.checks.filter((c: any) => c.ok === false).length}`);

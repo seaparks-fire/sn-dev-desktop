@@ -56,7 +56,9 @@ async function apiSearch(sn: SnClient, term: string): Promise<Hit[] | null> {
       }
     }
   }
-  return sort(hits);
+  // If the response didn't have the fields we expect, don't show half-empty results: let the scan answer instead.
+  if (groups.length && hits.every((h) => !h.sysId || !h.name)) return null;
+  return sort(hits.filter((h) => h.sysId));
 }
 
 async function scanSearch(sn: SnClient, t: string, includeInactive: boolean): Promise<SearchResult> {

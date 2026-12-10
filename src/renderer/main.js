@@ -6,6 +6,7 @@ api.on('state', (s) => {
   S = s;
   if (first && S.section === 'work' && !UI.selectedJob && S.jobs[0]) UI.selectedJob = S.jobs[0].sysId;
   render();
+  if (first && !S.bw.unlocked && S.cfg.promptUnlockOnStart) setTimeout(() => { if (boot && !S.bw.unlocked) openUnlock(); }, 300);
 });
 api.on('shortcut', (s) => {
   if (s === 'palette') openPalette();

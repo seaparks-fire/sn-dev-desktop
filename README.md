@@ -1,129 +1,107 @@
 # SN Dev Desktop
 
-A personal desktop app for ServiceNow dev work: environment tabs with SN Utils, Bitwarden logins, your synced jobs, a Today planner, code search, dev tools, and Outlook/Teams/Claude tabs.
+A personal Windows app for ServiceNow development: your environments in tabs with SN Utils and Bitwarden logins, your synced jobs, a Today planner, code search, dev tools, and Outlook, Teams and Claude in a slide-out side panel.
 
-## Install (Windows 11)
+## Install
 
-**Option A: build the installer yourself**
+**From GitHub (easiest):** every push to `main` builds the installer. Go to the repo's **Actions** tab › latest **build** run › download **SN-Dev-Desktop-Setup** › unzip › run the `.exe`. It isn't code-signed, so Windows SmartScreen will warn you: **More info › Run anyway**.
 
-1. Install [Node.js LTS](https://nodejs.org).
-2. In this folder: `npm install`, then `npm run dist`.
-3. Run `release\SN Dev Desktop Setup x.y.z.exe`. It isn't code-signed, so SmartScreen will warn you: choose **More info › Run anyway**.
+**Build it yourself:** install [Node.js LTS](https://nodejs.org), then in this folder run `npm install` and `npm run dist`. The installer lands in `release\`.
 
-**Option B: run from source** with `npm install`, then `npm start`.
+**Run from source:** `npm install`, then `npm start`.
 
-**Option C:** push to GitHub. `.github/workflows/build.yml` runs the tests and builds the installer as a downloadable artifact.
+## First run
 
-## First-time setup
-
-### 1. Bitwarden CLI
-
-- Install it: `winget install Bitwarden.CLI` (gives you `bw.exe`). If `bw` isn't on your PATH, set `bwPath` in the config to its full path.
-- In your vault, create one **login item per instance**, with your username and password (and the TOTP key if that instance uses MFA). Name them to match the config, e.g. `ServiceNow DEV`.
-- In the app: **Settings › Bitwarden API key**. Paste the `client_id` and `client_secret` from the Bitwarden web vault (Settings › Security › Keys › View API key). It's stored encrypted by Windows.
-- Click **Unlock** in the sidebar and enter your master password. The password is never stored. The vault locks when Windows locks, or after `autoLockMinutes` idle.
-
-### 2. Config file
-
-On first run, the app creates `%APPDATA%\sn-dev-desktop\config.json`. Open it from **Settings › Open config file**, edit it, and restart the app.
-
-| Setting | What it does |
-|---|---|
-| `envs` | One per instance: `id`, `url`, `color`, `bitwardenItem`. Add `"prod": true` to PROD. |
-| `snUtilsPath` | Folder holding a **copy** of SN Utils (see below). Use `\\` in paths. |
-| `workEnv` | Where My work syncs from (read-only). Default `PROD`. |
-| `syncMinutes` | How often My work syncs. Default 5. |
-| `codeSearchEnv` | Default instance for code search and dev tools. Default `DEV`. |
-| `claudeProjectUrl` | The URL of your **SN Requirements** Claude Project (open it in a browser and copy the address). |
-| `presenceIdleMinutes` | Teams stays active while you've used the PC within this many minutes. Default 15. |
-| `autoLockMinutes` | Bitwarden locks after this long idle. Default 30. |
-
-### 3. SN Utils
-
-1. In Edge or Chrome, go to `edge://extensions` (or `chrome://extensions`), turn on Developer mode, and note SN Utils' **ID**.
-2. Its files are in `%LOCALAPPDATA%\Microsoft\Edge\User Data\Default\Extensions\<ID>\<version>` (Chrome: `...\Google\Chrome\User Data\...`).
-3. Copy that version folder to somewhere stable, e.g. `C:\Tools\sn-utils`, and set `snUtilsPath` to it. To update SN Utils, copy the new version over.
+1. **Bitwarden CLI:** `winget install Bitwarden.CLI`. In your vault, make one login item per instance (username, password, and the TOTP key if that instance uses MFA).
+2. Open the app. Today shows a **Finish setting up** card until the basics are done. Each item links to the right Options page:
+   - **Options › Environments:** instance addresses, colours, which is PROD, and each one's Bitwarden item name
+   - **Options › Browser › SN Utils folder:** a *copy* of the SN Utils extension folder. In Edge go to `edge://extensions`, turn on Developer mode, note SN Utils' ID, then copy `%LOCALAPPDATA%\Microsoft\Edge\User Data\Default\Extensions\<ID>\<version>` somewhere stable like `C:\Tools\sn-utils`.
+   - **Options › Claude:** your SN Requirements Project's address
+   - **Options › Bitwarden API key:** only needed if the CLI is logged out
+3. **Unlock Bitwarden** (it asks at startup), then **Options › Self-test**. It checks Bitwarden, each instance's login, REST access, tables, roles, the code search index and SN Utils, and tells you exactly what's wrong.
 
 ## What's in it
 
-**Browser:** a tab for each environment, each with its own session and SN Utils.
-- Bitwarden fills `login.do` for you. If a login fails, it pauses for 30 seconds rather than retrying, so your account doesn't get locked.
-- The **MFA code** button copies the TOTP code.
-- **F12** opens DevTools for the page.
-- **PROD:** a red banner, and saving through classic forms or lists asks you to confirm first.
+**Today:** a morning briefing.
+- What's overdue, due today, unread mail and chats, and **one job to start with**
+- Focus slots (3 by default, adjustable), to-dos (drag to reorder, double-click to edit)
+- The timer, and **Resume** for the job you were on before your meeting
+- Standup / end-of-day / timesheet text, clone warnings
 
-**My work:** your active `sc_task` and incidents from PROD, read-only.
-- Each job shows its catalog variables, the latest notes and attachment names.
-- **Group queue** shows unassigned tickets in your groups.
-- On each job: star it to focus, start/stop a timer, add private notes, or add a linked to-do.
-- **Analyse with Claude** redacts names, emails and phone numbers, opens a new chat in your Project and pastes the ticket in. You press Send.
-- **Notifications:** new jobs, priority changes, updates by other people, and due or overdue jobs (once a day).
+**Focus sessions** (25 or 50 min, both adjustable): start the timer on a job, silence alerts, count down in the sidebar, and chime when done.
 
-**Today:** your 3 focus items, jobs due and overdue, and to-dos.
-- **Ctrl+Shift+Space** adds a to-do from anywhere.
-- It also shows the timer, time logged today, any upcoming clone warnings, and **Standup / End-of-day wrap / Week timesheet** text you can copy.
-- When a job closes, its to-dos tick off and its timer stops.
+**My work:** your `sc_task` and incidents from PROD, read-only.
+- Each job shows its catalog variables, notes and attachments, plus your private notes
+- The **group queue**
+- Claude buttons: **Analyse**, **Draft test steps**, **Draft update**
 
-**Code search:** searches script includes, business rules, client and catalog client scripts, UI actions and policies, widgets and scripted REST. Click a result to open it.
+**Browser:** a tab per environment, each with its own login and SN Utils.
+- Several tabs per environment, tab **groups with colours**, pinned tabs, drag to reorder, and reopen closed tabs
+- Unused tabs go to sleep after 30 min and wake instantly, still logged in
+- **Address bar:** takes a path, `incident.list`, a ticket number, a sys_id, or search words
+- **Bookmarks** (with folders) work in every environment, unless you limit one to a single environment
+- Also: history, **Open this page in** another environment, find in page, zoom, print, downloads, a right-click menu with spell check, and F12 DevTools
+- **PROD:** a red banner, and saving through classic forms and lists asks you to confirm
+- Links to other sites open in your normal browser
+
+**Side panel:** Outlook, Teams and Claude slide out on the left or right.
+- Drag the edge to resize. **Ctrl+Shift+1/2/3** toggles it. **⤢** opens full width.
+- **Notifications:** new mail and Teams messages become desktop alerts, with your choice of sound per app, and unread badges in the sidebar. Clicking an alert opens the panel on that chat or email.
+- **Mute** for 1 hour or until tomorrow, quiet hours outside work time, and no alerts for the app you're already looking at
+- **Teams presence:** stays Available while you're actually using the PC, and goes Away after 15 min idle
+
+**Command palette (Ctrl+K):** type a ticket number, sys_id, path, job, tab, bookmark, snippet, history item or command, then press Enter. It also has actions for the job you have selected.
+
+**Code search:** uses ServiceNow's code search index when available, otherwise scans the script tables.
 
 **Dev tools:**
-- **What I changed:** your `sys_update_xml` changes, grouped by update set. Anything in Default is listed first.
-- **Log tail:** live `syslog`, with a filter.
-- **Update set pre-flight:**
-  - flags records in your set that someone else has changed since
-  - flags your recent changes sitting in Default
-  - **Release notes with Claude** drafts release notes from the set
-- **REST tester:** sends requests using that environment's Bitwarden login. Requests can be saved. PROD is GET-only.
-- **Accessibility check:** runs axe-core WCAG A/AA rules on the page open in the Browser.
-- **ATF runner:** runs a test suite through the CI/CD API and notifies you when it's done. Blocked on PROD.
-- **Compare record:** diffs a script record's code between two environments.
-- **Snippets, Release checklist, Clone tracker:** stored locally. The clone tracker warns you on Today 14 days ahead.
+- **What I changed:** your changes, grouped by update set, with anything in Default first
+- **Log tail:** live `syslog`
+- **Slow transactions**
+- **Update set pre-flight**, plus **Release notes with Claude**
+- **REST tester:** PROD is GET-only
+- **Accessibility check:** axe-core on the open page
+- **ATF runner**
+- **Compare a record** across environments
+- **Snippets, Release checklist, Clone tracker**
 
-**Outlook / Teams / Claude:** the web apps in their own signed-in sessions.
-- Teams presence follows real activity: while you've used the PC in the last 15 min, the app nudges Teams. Once you're idle or the PC is locked, it stops, and Teams goes Away as normal.
-- The presence toggle is in the Teams header.
+**Options:** every setting in the app, searchable, applied as you change it. It covers:
+- theme, accent colour, interface size, density, and the sidebar's order
+- environments
+- every keyboard shortcut (click and press keys)
+- sounds, quiet hours, focus length, panel side and width
+- start with Windows and close to tray
+- backup and restore of your data
 
-## Data and safety
+## Safety
 
-- **Instance data:** nothing is written to any instance apart from what you do yourself in the Browser, REST tester POST/PUT/PATCH/DELETE (not on PROD), and ATF runs (not on PROD).
-- **Local files** (in `%APPDATA%\sn-dev-desktop`):
-  - `jobs.json`: synced job cache
-  - `local.json`: to-dos, notes, time, snippets
-  - `bw-apikey.bin`: the Bitwarden API key, encrypted
-- **Claude:** only receives what you paste and send yourself.
+- **Your account:**
+  - If an instance refuses your login, background requests to it **pause** until you fix the Bitwarden item and run Self-test, so the app can't lock your account by retrying every few minutes.
+  - A failed auto-login also stops after **one** attempt.
+- **What the app can change:** PROD is read-only, apart from what you do yourself in the browser. The REST tester is GET-only on PROD, and ATF runs are blocked there.
+- **Logins and navigation:** auto-login only ever fills your instance's own login page. Tabs can't navigate to other sites.
+- **Claude:** only receives what you paste and send. Names, emails and phone numbers are redacted first (each can be turned off).
+- **Local data** (`%APPDATA%\sn-dev-desktop`): settings in `config.json`, to-dos, notes and so on in `local.json`, and the Bitwarden API key encrypted by Windows. Your master password is never stored.
 - **Before using this with work data:** check ACT Gov policy on gov instances from a personal PC, presence tools, and sending ticket text to an external AI service.
 
-## Test it on real instances
+## Known limits
 
-Start on TempDev. Tell me what works and what doesn't:
-
-- [ ] SN Utils shows "loaded", and `/tn`, `/code`, `/bg` and your other slash commands work
-- [ ] Bitwarden unlock and auto-login work on each environment
-- [ ] MFA: does the **MFA code** button work with your instances' MFA page?
-- [ ] My work counts match your "Assigned to me" lists in PROD
-- [ ] Group queue shows the right tickets
-- [ ] The PROD save guard asks before Update on a classic form
-- [ ] Outlook and Teams sign in. (If they don't, ACT Gov's conditional access may be blocking non-managed devices.)
-- [ ] Teams stays Available while you work in other tabs, and goes Away after 15 min idle
-- [ ] Analyse with Claude pastes into your Project chat
-- [ ] Each dev tool on DEV
-
-## Known gaps
-
-- **Tested against a fake ServiceNow and a fake Bitwarden only.** None of it has run against real instances or real SN Utils yet.
-- **Basic auth:** if your instances block REST basic auth for your account, sync and the dev tools will get 401s. OAuth would be the fix.
-- **Reference catalog variables** show as sys_ids, not display names.
-- **The PROD save guard** covers classic forms and lists (`gsftSubmit`). Workspace and portal saves aren't guarded.
-- **Update set pre-flight** doesn't check dependencies.
-- **Code search** uses LIKE queries, which can be slow on big instances.
-- **Auto-paste into Claude** depends on claude.ai's page layout. If that changes, it falls back to the clipboard.
-- **The SN Utils toolbar popup** isn't available. Slash commands are the way in.
+- **Tested against a fake ServiceNow, a fake Bitwarden and fake Outlook/Teams pages only.** It hasn't run against your real instances, SN Utils or Microsoft 365 yet.
+- **Unconfirmed against the real services:**
+  - REST basic auth must be allowed for your account
+  - the code search API's exact response shape (there's a fallback)
+  - Teams/Outlook sign-in on a personal device, which conditional access may block
+  - whether Teams presence and notifications behave as they do on the fakes
+- **Not covered:** the PROD guard covers classic forms only, not Workspace or portal saves. Reference catalog variables show as sys_ids. Pre-flight doesn't check dependencies. There's no calendar.
+- **Auto-update** needs a GitHub repo whose releases are public. For a private repo, download new versions from Actions instead.
 
 ## Developing
 
-- `npm test`: build, 8 unit tests, then a 33-check end-to-end test against `test/fake-sn.js` and `test/fake-bw.js`. It needs a display (`xvfb-run` on Linux).
-- `npm start`: run from source.
-- The code is in `src/`:
-  - `main.ts`: windows, views, IPC
-  - `renderer/`: the UI
-  - pure modules (`work`, `codesearch`, `devtools`, `today`, `claudeprompt`, `store`): no Electron imports
+- `npm test`: build, 12 unit tests, then **53 end-to-end checks** against `test/fake-sn.js` and `test/fake-bw.js`. It needs a display (`xvfb-run` on Linux). Set `SNDD_VERBOSE=1` for full results; screenshots are saved for each run.
+- **Code layout:**
+  - `src/main.ts`: windows, layout, IPC
+  - `src/tabs.ts`: browser tabs
+  - `src/settings.ts`: every option, with defaults and validation
+  - `src/renderer/`: the UI (plain JS, no framework)
+  - the pure modules (`work`, `codesearch`, `devtools`, `today`, `claudeprompt`, `address`, `backup`, `store`) have no Electron imports
+- **Releases:** push a tag like `v0.2.0` and the workflow attaches the installer to a GitHub release.

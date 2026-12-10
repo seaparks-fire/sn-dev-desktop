@@ -18,6 +18,7 @@ fakeSn.start((server, base, log) => {
     outlookUrl: `${base}/outlook`,
     teamsUrl: `${base}/teams`,
     startSection: 'today',
+    promptUnlockOnStart: false,
     envs: [
       { id: 'DEV', url: `${base}/dev`, color: '#60a5fa', bitwardenItem: 'SN DEV' },
       { id: 'TEST', url: `${base}/test`, color: '#fbbf24', bitwardenItem: 'SN BAD' },
@@ -75,6 +76,9 @@ fakeSn.start((server, base, log) => {
       ok('Teams panel: docked right with badge', r.teamsPanel && r.teamsPanel.open && r.teamsPanel.app === 'teams' && r.teamsPanel.rightEdge && r.teamsPanel.badge === 3, r.teamsPanel),
       ok('panel resize and dock left', r.panelResizeSide && r.panelResizeSide.width === 700 && r.panelResizeSide.leftX === 200, r.panelResizeSide),
       ok('mute suppresses alerts; unmute restores', r.mute && r.mute.suppressed && r.mute.afterUnmute, r.mute),
+      ok('focus session: timer on job, alerts silenced, ends cleanly', r.focusSession && r.focusSession.started && r.focusSession.job === 'SCTASK0104821' && r.focusSession.silenced && r.focusSession.ended, r.focusSession),
+      ok('quiet hours silence alerts outside work hours', r.quietHours === true, r.quietHours),
+      ok('Interface size keeps pages aligned with the strips', r.uiScale && r.uiScale.y === r.uiScale.expected && r.uiScale.x === r.uiScale.expectedX, r.uiScale),
       ok('to-dos: add, link, reorder, edit', r.todos && r.todos[0] === 'Book annual leave|' && r.todos[1].endsWith('|SCTASK0104821'), r.todos),
       ok('focus limit enforced', r.focus && r.focus.focus === 3 && r.focus.fourth === 'blocked', r.focus),
       ok('timer: switching jobs stops the old one', JSON.stringify(r.timer) === '["SCTASK0104821:stopped","INC0231455:running"]', r.timer),
