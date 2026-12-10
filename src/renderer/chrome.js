@@ -343,6 +343,8 @@ function openUnlock() {
   if (!$('unlock').open) withOverlay($('unlock'));
   return new Promise((resolve) => unlockWaiters.push(resolve));
 }
+// Cancel is a plain button, so Enter in the password box unlocks rather than cancelling.
+$('unlockcancel').addEventListener('click', () => $('unlock').close('cancel'));
 $('unlock').addEventListener('close', () => { const w = unlockWaiters; unlockWaiters = []; for (const r of w) r(unlockedHere); });
 $('unlockform').addEventListener('submit', async (e) => {
   if (e.submitter && e.submitter.value === 'cancel') return;
@@ -376,7 +378,7 @@ function askForm(title, fields) {
         inputs[f.name] = el;
         return h('label', {}, f.label, el);
       }),
-      h('div', { class: 'row' }, h('button', { value: 'cancel', formnovalidate: true }, 'Cancel'), h('button', { value: 'ok', class: 'primary' }, 'Save')));
+      h('div', { class: 'row' }, h('button', { type: 'button', onclick: () => d.close('cancel') }, 'Cancel'), h('button', { value: 'ok', class: 'primary' }, 'Save')));
     d.replaceChildren(form);
     d.addEventListener('close', () => resolve(d.returnValue === 'ok' ? Object.fromEntries(Object.entries(inputs).map(([k, el]) => [k, el.value])) : null), { once: true });
     withOverlay(d);

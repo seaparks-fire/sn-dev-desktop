@@ -43,6 +43,18 @@ interface Deps {
   onMouseDown: (wc: Electron.WebContents) => void;
 }
 
+/** The instance's own login page. Single sign-on can't work from a personal PC, so every sign-in goes here. */
+export function loginUrl(envUrl: string): string {
+  return envUrl.replace(/\/+$/, '') + '/login.do';
+}
+
+/** An identity provider's sign-in (Microsoft/Azure AD, ADFS, Okta, OneLogin, Ping, Auth0) or a SAML/OAuth hand-off. */
+export function looksLikeSso(url: string): boolean {
+  return /SAMLRequest|SAMLResponse|[?&]wa=wsignin|oauth2\/(v2\.0\/)?authorize|\/adfs\/|\/\/login\.(microsoftonline|microsoft|windows)\.(com|net)\/|\/\/[^/]*\.(okta|oktapreview|onelogin|pingone|auth0)\.com\//i.test(url);
+}
+
+const isLoginPage = (url: string) => /\/(login\.do|login_redirect\.do|login_with_sso\.do|logout\.do|login-submit)\b/i.test(url);
+
 export class EnvTabs {
   tabs: Tab[] = [];
   groups: TabGroup[] = [];
@@ -53,6 +65,8 @@ export class EnvTabs {
   autofillPaused = new Set<string>();
   private closed: SavedTab[] = [];
   private loginAttempt = new Map<string, number>(); // tab id -> time we submitted the login form
+  private ssoBounce = new Map<string, number>(); // tab id -> when we last turned a single sign-on redirect into login.do
+  private wanted = new Map<string, string>(); // tab id -> the page it was opening when it was sent to sign in
   private sessionsReady = new Set<string>();
 
   constructor(private d: Deps) {}
@@ -427,17 +441,22 @@ export class EnvTabs {
       return { action: 'deny' };
     });
     // Keep each tab on its own instance: other sites open in your normal browser.
-    const lock = (e: Electron.Event, url: string) => {
-      if (!this.allowedHost(env, url)) {
-        e.preventDefault();
-        this.d.openExternal(url);
-      }
+    // A hand-off to single sign-on comes back to the instance's own login.do instead, where auto-login works.
+    const lock = (e: Electron.Event, url: string, popup = false) => {
+      if (this.allowedHost(env, url)) return;
+      e.preventDefault();
+      if (!popup && looksLikeSso(url)) this.toLocalLogin(tab, env);
+      else this.d.openExternal(url);
     };
     wc.on('will-navigate', (e) => lock(e, e.url));
     wc.on('will-redirect', (e) => { if (e.isMainFrame) lock(e, e.url); });
+    // Remember what the tab was opening, so it can go there once you're signed in.
+    wc.on('did-start-navigation', (e) => {
+      if (e.isMainFrame && !e.isSameDocument && this.allowedHost(env, e.url) && !isLoginPage(e.url) && !/^\/?$/.test(new URL(e.url).pathname)) this.wanted.set(tab.id, e.url);
+    });
     // Popups (reference lookups) keep their opener but get the same rules: no other sites, no further popups.
     wc.on('did-create-window', (child) => {
-      child.webContents.on('will-navigate', (e) => lock(e, e.url));
+      child.webContents.on('will-navigate', (e) => lock(e, e.url, true));
       child.webContents.setWindowOpenHandler(({ url }) => { if (!this.allowedHost(env, url)) this.d.openExternal(url); return { action: 'deny' }; });
     });
     wc.on('before-input-event', (e, input) => {
@@ -455,7 +474,18 @@ export class EnvTabs {
     });
     wc.on('did-start-loading', () => { tab.loading = true; this.d.push(); });
     wc.on('did-stop-loading', () => { tab.loading = false; this.d.push(); });
-    wc.on('did-navigate', (_e, url) => { tab.url = url; this.d.onSessionChange(); this.d.push(); });
+    wc.on('did-navigate', (_e, url) => {
+      tab.url = url;
+      // Signed in after a detour to login.do: carry on to the page you were opening.
+      const wanted = this.wanted.get(tab.id);
+      if (wanted && this.ssoBounce.has(tab.id) && this.loginAttempt.has(tab.id) && this.allowedHost(env, url) && !isLoginPage(url)) {
+        this.wanted.delete(tab.id);
+        this.ssoBounce.delete(tab.id);
+        if (url !== wanted) void wc.loadURL(wanted).catch(() => undefined);
+      }
+      this.d.onSessionChange();
+      this.d.push();
+    });
     wc.on('did-navigate-in-page', (_e, url, isMain) => { if (isMain) { tab.url = url; this.d.push(); } });
     wc.on('did-finish-load', () => void this.autofill(tab));
     wc.on('found-in-page', (_e, r) => this.d.win.webContents.send('found', { active: r.activeMatchOrdinal, total: r.matches }));
@@ -566,6 +596,19 @@ export class EnvTabs {
   }
 
   // ---------- auto-login ----------
+
+  /** ServiceNow sent the tab to single sign-on: go to the instance's login.do instead (once; if that redirects too, stop). */
+  private toLocalLogin(tab: Tab, env: Env) {
+    const wc = tab.view?.webContents;
+    if (!wc) return;
+    if (Date.now() - (this.ssoBounce.get(tab.id) ?? 0) < 15_000) {
+      this.autofillPaused.add(env.id);
+      this.d.push(`${env.id}: login.do also sends you to single sign-on, so the app can't sign you in there.`);
+      return;
+    }
+    this.ssoBounce.set(tab.id, Date.now());
+    void wc.loadURL(loginUrl(env.url)).catch(() => undefined);
+  }
 
   /** Fill and submit the instance's own login form, once. A second login page straight after means it failed: stop. */
   async autofill(tab: Tab) {

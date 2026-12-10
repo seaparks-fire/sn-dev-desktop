@@ -179,3 +179,13 @@ test('bitwarden: finds bw.exe on PATH, then winget/Scoop/Chocolatey even with a 
   assert.equal(findBwOnWindows(env, (p) => p.endsWith('WinGet\\Links\\bw.exe'), none), 'C:\\Users\\me\\AppData\\Local\\Microsoft\\WinGet\\Links\\bw.exe');
   assert.equal(findBwOnWindows(env, () => false, none), null);
 });
+
+const { loginUrl, looksLikeSso } = require('../dist/tabs');
+
+test('login: always the instance login.do; single sign-on hand-offs recognised', () => {
+  assert.equal(loginUrl('https://actssdev.service-now.com'), 'https://actssdev.service-now.com/login.do');
+  assert.equal(loginUrl('https://x.service-now.com/'), 'https://x.service-now.com/login.do');
+  for (const u of ['https://login.microsoftonline.com/abc/saml2?SAMLRequest=xyz', 'https://login.microsoftonline.com/t/oauth2/v2.0/authorize?client_id=1',
+    'https://sts.example.gov.au/adfs/ls/?wa=wsignin1.0', 'https://act.okta.com/app/sso/saml', 'https://idp.example/x?SAMLRequest=1']) assert.ok(looksLikeSso(u), u);
+  for (const u of ['https://www.google.com/', 'https://docs.servicenow.com/bundle', 'https://github.com/login']) assert.ok(!looksLikeSso(u), u);
+});

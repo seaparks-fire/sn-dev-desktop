@@ -51,7 +51,7 @@ fakeSn.start((server, base, log) => {
     const ok = (name, cond, detail) => ({ name, ok: !!cond, detail });
     const checks = [
       ok('wrong master password rejected', /Invalid master password/.test(r.wrongPassword), r.wrongPassword),
-      ok('unlock works and starts a sync', r.unlock === true),
+      ok('unlock: type the master password, press Enter', r.unlock && r.unlock.unlockedByEnter && r.unlock.dialogClosed, r.unlock),
       ok('sync: 2 jobs, no error', r.sync && !r.sync.error && r.sync.jobs.length === 2, r.sync),
       ok('sync: variables, notes, attachments matched to the right job', r.sync && r.sync.jobs[0].vars === 2 && r.sync.jobs[0].notes === 1 && r.sync.jobs[0].atts[0] === 'requirements_v3.docx' && r.sync.jobs[1].notes === 1 && r.sync.jobs[1].atts.length === 0, r.sync),
       ok('sync details batched (1 journal query per sync)', journalCalls <= 2, `${journalCalls} journal queries over 2 syncs`),
@@ -129,6 +129,8 @@ fakeSn.start((server, base, log) => {
       ok('morning: where you left off, with your last note', r.leftOff && r.leftOff.startButton && /Yesterday you were on/.test(r.leftOff.text) && /Last note: Decided: reference qualifier/.test(r.leftOff.text) && /Pick up SCTASK0104821/.test(r.leftOff.text), r.leftOff),
       ok('Start my day: syncs and signs in to every environment, PROD included', r.startDay && r.startDay.signedIn.every((x) => x.endsWith(':true')) && r.startDay.signedIn.length === 3 && r.startDay.started && r.startDay.synced && r.startDay.buttonGone, r.startDay),
       ok('API key form: a real click saves even when updates arrive while typing, and says so on the page', r.apiKeyForm && (r.apiKeyForm.saved || /encryption/i.test(r.apiKeyForm.status)) && r.apiKeyForm.status.length > 0, r.apiKeyForm),
+      ok('single sign-on hand-off goes to login.do, signs in, then opens the page asked for', r.ssoToLoginDo && r.ssoToLoginDo.arrived && r.ssoToLoginDo.seen.includes('/dev/login.do') && r.ssoToLoginDo.toIdp === 0, r.ssoToLoginDo),
+      ok('if login.do also goes to single sign-on, auto-login stops instead of looping', r.ssoToLoginDo && r.ssoToLoginDo.paused && (log.strictLoginDo || 0) <= 2, { ...r.ssoToLoginDo, strictLoginDo: log.strictLoginDo }),
       ok('palette recognises a ticket number', Array.isArray(r.palette) && r.palette[0] === 'INC0231455 in My work' || (Array.isArray(r.palette) && r.palette.some((l) => /^INC0231455 in /.test(l))), r.palette),
       ok('settings: saved, validated, clamped, shortcuts checked', r.settings && r.settings.theme === 'light' && r.settings.bad && r.settings.clamped === 60 && r.settings.palette === 'Ctrl+Shift+P' && r.settings.badShortcut && r.settings.saved, r.settings),
       ok('environment editor validates', typeof r.envValidation === 'string' && /name must be/.test(r.envValidation), r.envValidation),

@@ -159,6 +159,8 @@ function start(cb) {
     }
 
     if (url.pathname === '/test-drop-incident') { log.dropIncident = true; return send(200, 'text/plain', 'ok'); }
+    // Single sign-on like a real gov instance: signed-out pages go to an identity provider. "strict" sends login.do there too.
+    if (url.pathname === '/test-sso') { log.ssoMode = url.searchParams.get('mode') === 'off' ? null : url.searchParams.get('mode'); return send(200, 'text/plain', 'ok'); }
     if (url.pathname === '/test-no-codesearch') { log.noCodeSearchApi = true; return send(200, 'text/plain', 'ok'); }
     if (url.pathname === '/claude') return send(200, 'text/html', page('Claude', '<div contenteditable="true" id="composer" style="border:1px solid #999;min-height:80px;padding:8px"></div>'));
     if (url.pathname === '/claude-redirect') return send(302, 'text/plain', '', { location: url.searchParams.get('to') });
@@ -193,6 +195,10 @@ function start(cb) {
     }
     const [, env, rest] = url.pathname.match(/^\/(\w+)(\/.*)?$/) || [];
     if (!env) return send(404, 'text/plain', 'not found');
+    if (log.ssoMode && env === 'dev' && !/sso_dev=1/.test(req.headers.cookie || '') && (rest !== '/login.do' || log.ssoMode === 'strict') && rest !== '/login-submit') {
+      if (rest === '/login.do') log.strictLoginDo = (log.strictLoginDo || 0) + 1;
+      return send(302, 'text/plain', '', { location: `http://localhost:${server.address().port}/idp/saml2?SAMLRequest=abc123` });
+    }
     if (!rest || rest === '/') return send(302, 'text/plain', '', { location: `/${env}/login.do` });
     if (rest === '/sys_update_xml_list.do') {
       log.xmlExports = (log.xmlExports || 0) + 1;
@@ -208,6 +214,7 @@ function start(cb) {
         const p = new URLSearchParams(body);
         log.logins.push({ env, user: p.get('user_name'), password: p.get('user_password'), at: Date.now() });
         const ok = USERS[`${p.get('user_name')}:${p.get('user_password')}`];
+        if (ok && log.ssoMode && env === 'dev') return send(302, 'text/plain', '', { location: `/${env}/navpage.do`, 'set-cookie': 'sso_dev=1; Path=/' });
         send(302, 'text/plain', '', { location: ok ? `/${env}/home` : `/${env}/login.do` });
       });
       return;

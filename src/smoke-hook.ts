@@ -2,7 +2,7 @@
 // Not shipped in the installer (excluded in package.json).
 import fs from 'fs';
 import path from 'path';
-import { app } from 'electron';
+import { app, session } from 'electron';
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
@@ -48,7 +48,21 @@ export async function run(ctx: any) {
   await step('wrongPassword', async () => {
     try { await ctx.bw.unlock('nope'); return 'unlocked?!'; } catch (e) { return (e as Error).message; }
   });
-  await step('unlock', async () => { await call('bw:unlock', 'master'); return ctx.bw.unlocked; });
+  // Unlock the way a person does: type the master password, press Enter.
+  await step('unlock', async () => {
+    await ui(`openUnlock(); true`);
+    await sleep(300);
+    const wc = ctx.win.webContents;
+    await ui(`document.getElementById('pw').focus(); true`);
+    for (const ch of 'master') { wc.sendInputEvent({ type: 'char', keyCode: ch }); await sleep(10); }
+    wc.sendInputEvent({ type: 'keyDown', keyCode: 'Enter' });
+    wc.sendInputEvent({ type: 'char', keyCode: '\r' });
+    wc.sendInputEvent({ type: 'keyUp', keyCode: 'Enter' });
+    const unlockedByEnter = !!(await until(() => ctx.bw.unlocked, 8000));
+    const dialogClosed = !(await ui(`document.getElementById('unlock').open`));
+    if (!ctx.bw.unlocked) { await ui(`document.getElementById('unlock').close(); true`); await call('bw:unlock', 'master'); } // so the rest of the run can carry on
+    return { unlockedByEnter, dialogClosed };
+  });
   await until(() => ctx.state.lastSync && !ctx.state.syncing);
   await step('sync', async () => ({ error: ctx.state.syncError, jobs: ctx.state.jobs.map((j: any) => ({ number: j.number, vars: j.vars.length, notes: j.notes.length, atts: j.attachments })) }));
   await ctx.show('today');
@@ -577,6 +591,30 @@ export async function run(ctx: any) {
       buttonGone: await ui(`![...document.querySelectorAll('.hero button')].some((b) => /Start my day/.test(b.textContent))`),
       at,
     };
+  });
+  // Gov instances send signed-out pages to single sign-on, which can't work here: the tab goes to login.do, signs in, then opens the page.
+  await step('ssoToLoginDo', async () => {
+    await session.fromPartition('persist:env-dev').clearStorageData({ storages: ['cookies'] });
+    await fetch(`${base}/test-sso?mode=on`);
+    const external = ctx.smoke.external.length;
+    const wantedUrl = `${base}/dev/incident.do?sys_id=i1`;
+    const t = await ctx.tabs.newTab('DEV', wantedUrl);
+    const seen: string[] = [];
+    t.view.webContents.on('did-navigate', (_e: unknown, u: string) => seen.push(u.replace(base, '')));
+    const arrived = !!(await until(() => t.view.webContents.getURL() === wantedUrl && seen.length > 1, 10000));
+    const toIdp = ctx.smoke.external.slice(external).filter((u: string) => /idp/.test(u)).length;
+    ctx.tabs.close(t.id);
+
+    // If login.do itself goes to single sign-on, stop rather than loop.
+    await session.fromPartition('persist:env-dev').clearStorageData({ storages: ['cookies'] });
+    await fetch(`${base}/test-sso?mode=strict`);
+    const t2 = await ctx.tabs.newTab('DEV', wantedUrl);
+    const paused = !!(await until(() => ctx.tabs.autofillPaused.has('DEV'), 6000));
+    await sleep(1500);
+    const loginDoTries = await (await fetch(`${base}/test-sso?mode=off`)).text().then(() => null);
+    ctx.tabs.close(t2.id);
+    ctx.tabs.autofillPaused.delete('DEV');
+    return { arrived, seen, toIdp, paused, loginDoTries };
   });
   await step('palette', async () => {
     await call('show', 'today');
