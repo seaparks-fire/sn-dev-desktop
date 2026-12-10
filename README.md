@@ -111,7 +111,6 @@ A personal Windows app for ServiceNow development: your environments in tabs wit
 - **Logins and navigation:** auto-login only ever fills your instance's own login page. Tabs can't navigate to other sites.
 - **Claude:** only receives what you paste and send. Names, emails and phone numbers are redacted first (each can be turned off).
 - **Local data** (`%APPDATA%\sn-dev-desktop`): settings in `config.json`, to-dos, notes and so on in `local.json`, and the Bitwarden API key encrypted by Windows. Your master password is never stored.
-- **Before using this with work data:** check ACT Gov policy on gov instances from a personal PC, presence tools, and sending ticket text to an external AI service.
 
 ## Known limits
 
