@@ -1,0 +1,23 @@
+<!doctype html>
+<html lang="en-AU">
+<head>
+<meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; style-src 'self' 'unsafe-inline'">
+<title>Toast</title>
+<style>
+  html, body { margin: 0; background: transparent; overflow: hidden; font: 13px 'Segoe UI', system-ui, sans-serif; }
+  /* The view is a little bigger than the toast, to leave room for its shadow. */
+  #t { margin: 10px 14px 14px 10px; padding: 9px 12px; border-radius: 8px; display: flex; gap: 10px; align-items: flex-start; line-height: 1.4; cursor: default;
+       background: #1c2230; color: #e6e8ec; border: 1px solid #2d323c; box-shadow: 0 6px 20px rgba(0,0,0,.45); }
+  #t.light { background: #ffffff; color: #1b1f27; border-color: #c9ced8; box-shadow: 0 6px 20px rgba(0,0,0,.18); }
+  #t.error { border-color: #f87171; background: #3b1215; color: #fecaca; }
+  #t.light.error { background: #fde2e2; color: #9b1c1c; }
+  #msg { flex: 1; word-break: break-word; }
+  #x { opacity: .6; font-size: 12px; }
+</style>
+</head>
+<body>
+<div id="t" role="status" aria-live="polite"><span id="msg"></span><span id="x" aria-hidden="true">✕</span></div>
+<script src="toast.js"></script>
+</body>
+</html>

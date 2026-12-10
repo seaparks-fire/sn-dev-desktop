@@ -54,7 +54,7 @@ A personal Windows app for ServiceNow development: your environments in tabs wit
 - **PROD:** a red banner, and saving through classic forms and lists asks you to confirm
 - Links to other sites open in your normal browser
 
-**Side panel:** Outlook, Teams and Claude slide out on the left or right.
+**Side panel:** Outlook, Teams and Claude slide out on the left or right. On a narrow window the panel floats over the page instead of squashing it, and clicking the page closes it.
 - Drag the edge to resize. **Ctrl+Shift+1/2/3** toggles it. **⤢** opens full width.
 - **Notifications:** new mail and Teams messages become desktop alerts, with your choice of sound per app, and unread badges in the sidebar. Clicking an alert opens the panel on that chat or email.
 - **Mute** for 1 hour or until tomorrow, quiet hours outside work time, and no alerts for the app you're already looking at
@@ -88,7 +88,7 @@ A personal Windows app for ServiceNow development: your environments in tabs wit
 - **Review with Claude:** on code search results, compared records, the execution map, catalog scripts and widgets
 
 **Options:** every setting in the app, searchable, applied as you change it. It covers:
-- theme, accent colour, interface size, density, and the sidebar's order
+- theme, accent colour, interface size, density, and the sidebar's order (collapse it to icons with the arrow or Ctrl+\\)
 - environments
 - every keyboard shortcut (click and press keys)
 - sounds, quiet hours, focus length, panel side and width
@@ -119,7 +119,7 @@ A personal Windows app for ServiceNow development: your environments in tabs wit
 
 ## Developing
 
-- `npm test`: build, 17 unit tests, then **71 end-to-end checks** against `test/fake-sn.js` and `test/fake-bw.js`. It needs a display (`xvfb-run` on Linux). Set `SNDD_VERBOSE=1` for full results; screenshots are saved for each run.
+- `npm test`: build, 17 unit tests, then **80 end-to-end checks** against `test/fake-sn.js` and `test/fake-bw.js`. It needs a display (`xvfb-run` on Linux). Set `SNDD_VERBOSE=1` for full results; screenshots are saved for each run.
 - **Code layout:**
   - `src/main.ts`: windows, layout, IPC
   - `src/tabs.ts`: browser tabs

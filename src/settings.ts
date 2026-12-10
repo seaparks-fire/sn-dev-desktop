@@ -35,6 +35,7 @@ export const SHORTCUT_ACTIONS = {
   focusAddress: 'Go to address bar',
   bookmark: 'Bookmark page',
   bookmarksBar: 'Show/hide bookmarks bar',
+  sidebar: 'Collapse/expand sidebar',
   panelOutlook: 'Toggle Outlook panel',
   panelTeams: 'Toggle Teams panel',
   panelClaude: 'Toggle Claude panel',
@@ -50,7 +51,7 @@ export const DEFAULT_SHORTCUTS: Record<ShortcutAction, string> = {
   palette: 'Ctrl+K', find: 'Ctrl+F', newTab: 'Ctrl+T', closeTab: 'Ctrl+W', reopenTab: 'Ctrl+Shift+T',
   nextTab: 'Ctrl+Tab', prevTab: 'Ctrl+Shift+Tab', back: 'Alt+Left', forward: 'Alt+Right', reload: 'Ctrl+R',
   zoomIn: 'Ctrl+=', zoomOut: 'Ctrl+-', zoomReset: 'Ctrl+0', print: 'Ctrl+P', focusAddress: 'Ctrl+L',
-  bookmark: 'Ctrl+D', bookmarksBar: 'Ctrl+Shift+B', panelOutlook: 'Ctrl+Shift+1', panelTeams: 'Ctrl+Shift+2',
+  bookmark: 'Ctrl+D', bookmarksBar: 'Ctrl+Shift+B', sidebar: 'Ctrl+\\', panelOutlook: 'Ctrl+Shift+1', panelTeams: 'Ctrl+Shift+2',
   panelClaude: 'Ctrl+Shift+3', panelClose: 'Ctrl+Shift+0', goToday: 'Ctrl+Shift+H', goWork: 'Ctrl+Shift+J',
   goBrowser: 'Ctrl+Shift+E', sync: 'Ctrl+Shift+S',
 };

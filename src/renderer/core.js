@@ -48,17 +48,10 @@ async function act(fn) {
   try { return await fn(); } catch (e) { toast(errText(e), 'error'); }
 }
 
-// ---------- toasts (in the sidebar, the one place web pages never cover) ----------
+// ---------- toasts (drawn by the main process, above web pages) ----------
 
-let toastTimer = null;
 function toast(text, kind = 'info') {
-  const t = $('toast');
-  if (!text) { t.hidden = true; return; }
-  t.className = 'toast ' + kind;
-  t.replaceChildren(h('span', {}, text), h('button', { class: 'icon', 'aria-label': 'Dismiss', onclick: () => { t.hidden = true; api.call('dismiss'); } }, '✕'));
-  t.hidden = false;
-  clearTimeout(toastTimer);
-  toastTimer = setTimeout(() => { t.hidden = true; }, kind === 'error' ? 15000 : 7000);
+  api.call('toast', text || '', kind);
 }
 
 // ---------- theme ----------

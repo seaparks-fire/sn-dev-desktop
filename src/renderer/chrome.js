@@ -33,34 +33,58 @@ function badgeFor(id) {
 }
 
 function sidebar() {
+  const slim = !!S.store.sidebarCollapsed;
+  document.body.classList.toggle('side-slim', slim);
   const hidden = new Set(S.cfg.sidebarHidden);
   const items = S.cfg.sidebarItems.filter((id) => !hidden.has(id) || id === 'settings');
   const panel = S.store.panel;
-  const out = [h('div', { class: 'brand' }, 'SN Dev Desktop')];
+  const toggleKey = S.cfg.shortcuts.sidebar ? ` (${S.cfg.shortcuts.sidebar})` : '';
+  const out = [h('div', { class: 'brandrow' },
+    slim ? null : h('div', { class: 'brand' }, 'SN Dev Desktop'),
+    h('button', { class: 'icon', 'aria-label': slim ? 'Expand sidebar' : 'Collapse sidebar', title: (slim ? 'Expand sidebar' : 'Collapse sidebar') + toggleKey, onclick: () => api.call('sidebar:toggle') },
+      h('span', { class: 'ico ico-' + (slim ? 'expand' : 'collapse') })))];
   for (const id of items) {
     const isApp = !!WEB_APP[id];
     const inPanel = isApp && panel.open && panel.app === id;
     const current = S.section === id || inPanel;
+    const badge = badgeFor(id);
     out.push(h('button', {
       class: 'navbtn' + (inPanel ? ' in-panel' : ''), 'aria-current': current ? 'page' : null,
+      'aria-label': slim ? SECTION_NAMES[id] + (badge ? ` (${badge})` : '') : null,
       title: isApp && S.cfg.panelApps.includes(id) ? `${WEB_APP[id]}: opens in the side panel (right-click for full width)` : SECTION_NAMES[id],
       onclick: () => (isApp && S.cfg.panelApps.includes(id) ? api.call('panel:toggle', id) : api.call('show', id)),
       oncontextmenu: isApp ? (e) => { e.preventDefault(); api.call('show', id); } : null,
-    }, h('span', {}, SECTION_NAMES[id]), badgeFor(id) ? h('span', { class: 'badge' + (isApp ? ' hot' : '') }, badgeFor(id)) : null));
+    }, h('span', { class: 'navlabel' }, h('span', { class: 'ico ico-' + id, 'aria-hidden': 'true' }), h('span', { class: 'navtext' }, SECTION_NAMES[id])),
+    badge ? h('span', { class: 'badge' + (isApp ? ' hot' : '') }, badge) : null));
   }
   if (S.cfg.showEnvsInSidebar) {
     out.push(h('div', { class: 'label' }, 'Environments'));
     for (const e of S.cfg.envs) {
-      out.push(h('button', { class: 'navbtn', onclick: () => api.call('show', 'browser', e.id), title: e.url },
-        h('span', {}, h('span', { class: 'dot', style: `background:${e.color}` }), e.id),
-        S.tabCounts[e.id] ? h('span', { class: 'badge' }, S.tabCounts[e.id]) : null));
+      out.push(h('button', { class: 'navbtn envbtn', onclick: () => api.call('show', 'browser', e.id), title: `${e.id} · ${e.url}` },
+        h('span', { class: slim ? 'envinner' : 'navlabel' }, h('span', { class: 'dot', style: `background:${e.color}` }), h('span', { class: 'envid' }, e.id)),
+        !slim && S.tabCounts[e.id] ? h('span', { class: 'badge' }, S.tabCounts[e.id]) : null));
     }
   }
   out.push(h('div', { class: 'grow' }));
   const nm = S.meetings.find((m) => !m.allDay && new Date(m.end) > new Date());
+  const live = nm && new Date(nm.start) <= new Date();
+  const mins = nm ? Math.round((new Date(nm.start) - new Date()) / 60000) : 0;
+  const muteText = S.muted ? `Muted until ${new Date(S.store.notify.muteUntil).toLocaleTimeString('en-AU', { hour: 'numeric', minute: '2-digit' })}` : 'Notifications on';
+  if (slim) {
+    // Same status, as icons: next meeting, focus, notifications, Bitwarden.
+    out.push(h('div', { class: 'slimstat' },
+      nm ? h('button', { class: 'icon' + (live || mins <= 10 ? ' warn' : ''), onclick: () => openApp(nm.online ? 'teams' : 'outlook'), title: live ? `Now: ${nm.title}` : `${new Date(nm.start).toLocaleTimeString('en-AU', { hour: 'numeric', minute: '2-digit' })} ${nm.title}`, 'aria-label': `Next meeting: ${nm.title}` },
+        h('span', { class: 'ico ico-clock' }), live ? h('span', { class: 'tiny' }, 'now') : h('span', { class: 'tiny' }, mins >= 60 ? `${Math.floor(mins / 60)}h` : `${mins}m`)) : null,
+      S.focusSession ? h('button', { class: 'icon on', onclick: () => api.call('focus:end'), title: `Focus${S.focusSession.jobNumber ? ' on ' + S.focusSession.jobNumber : ''}: click to end`, 'aria-label': 'End focus session' },
+        h('span', { class: 'tiny', 'data-until': S.focusSession.until }, fmtLeft(new Date(S.focusSession.until) - Date.now()))) : null,
+      h('button', { class: 'icon' + (S.muted ? ' warn' : ''), onclick: () => api.call('notify:menu'), title: muteText, 'aria-label': muteText }, h('span', { class: 'ico ico-bell' })),
+      h('button', { class: 'icon' + (S.bw.unlocked ? ' on' : ''), onclick: S.bw.unlocked ? () => act(() => api.call('bw:lock')) : openUnlock,
+        title: S.bw.unlocked ? 'Bitwarden unlocked: click to lock' : 'Bitwarden locked: click to unlock', 'aria-label': S.bw.unlocked ? 'Lock Bitwarden' : 'Unlock Bitwarden' },
+      h('span', { class: 'ico ico-' + (S.bw.unlocked ? 'unlock' : 'lock') })),
+      S.update.status === 'ready' ? h('button', { class: 'primary', onclick: () => api.call('update:install'), title: `Restart to update (${S.update.version})` }, '⟳') : null));
+    return out;
+  }
   if (nm) {
-    const live = new Date(nm.start) <= new Date();
-    const mins = Math.round((new Date(nm.start) - new Date()) / 60000);
     out.push(h('button', { class: 'navbtn small meetingnext' + (live || mins <= 10 ? ' soon' : ''), onclick: () => openApp(nm.online ? 'teams' : 'outlook'), title: nm.title },
       h('span', {}, live ? `Now: ${nm.title}` : `${new Date(nm.start).toLocaleTimeString('en-AU', { hour: 'numeric', minute: '2-digit' })} ${nm.title}`),
       live ? null : h('span', { class: 'badge' }, mins >= 60 ? `${Math.floor(mins / 60)}h` : `${mins}m`)));
@@ -72,7 +96,7 @@ function sidebar() {
       h('button', { onclick: () => api.call('focus:end') }, 'End')));
   }
   out.push(h('button', { class: 'navbtn small', onclick: () => api.call('notify:menu'), title: 'Focus, mute or test notifications' },
-    h('span', {}, h('span', { class: 'dot', style: `background:${S.muted ? 'var(--warn)' : 'var(--accent)'}` }), S.muted ? `Muted until ${new Date(S.store.notify.muteUntil).toLocaleTimeString('en-AU', { hour: 'numeric', minute: '2-digit' })}` : 'Notifications on')));
+    h('span', {}, h('span', { class: 'dot', style: `background:${S.muted ? 'var(--warn)' : 'var(--accent)'}` }), muteText)));
   out.push(h('div', { class: 'bw' },
     h('div', {}, h('span', { class: 'dot', style: `background:${S.bw.unlocked ? 'var(--accent)' : 'var(--muted)'}` }), S.bw.unlocked ? 'Bitwarden unlocked' : 'Bitwarden locked'),
     S.bw.unlocked ? h('button', { onclick: () => act(() => api.call('bw:lock')) }, 'Lock') : h('button', { class: 'primary', onclick: openUnlock }, 'Unlock')));
@@ -245,6 +269,7 @@ function renderPanel(force) {
   const panel = $('panel');
   const width = S.panelWidth / zoom(); // main works in window pixels; CSS here is zoomed by Interface size
   panel.hidden = !p.open;
+  document.body.classList.toggle('panel-float', !!S.panelFloat);
   document.documentElement.style.setProperty('--panel-w', `${p.open ? width : 0}px`);
   if (!p.open) return;
   region($('panelhead'), () => [
@@ -286,6 +311,8 @@ $('dragshield').addEventListener('mouseup', () => {
   api.call('panel:drag', false);
 });
 $('handle').addEventListener('dblclick', () => api.call('panel:menu'));
+// Clicking the page closes a floating panel (web pages report their own clicks from the main process).
+$('main').addEventListener('mousedown', () => { if (S && S.panelFloat && S.store.panel.open) api.call('panel:close'); });
 
 // ---------- dialogs ----------
 

@@ -40,6 +40,7 @@ interface Deps {
   bookmark: (envId: string, url: string, title: string) => void;
   openInEnv: (envId: string, url: string) => void;
   matchShortcut: (input: Electron.Input) => string | null;
+  onMouseDown: (wc: Electron.WebContents) => void;
 }
 
 export class EnvTabs {
@@ -446,6 +447,7 @@ export class EnvTabs {
       if (s === 'devtools') wc.openDevTools({ mode: 'detach' });
       else this.d.onShortcut(s);
     });
+    wc.on('before-mouse-event', (_e, i) => { if (i.type === 'mouseDown') this.d.onMouseDown(wc); });
     wc.on('page-title-updated', (_e, title) => {
       tab.title = title || env.id;
       this.d.onHistory({ env: env.id, url: wc.getURL(), title: tab.title, at: new Date().toISOString() });

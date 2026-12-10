@@ -2,7 +2,7 @@ import { contextBridge, ipcRenderer } from 'electron';
 
 // The app UI may only call these main-process handlers.
 const CHANNELS = new Set([
-  'init', 'show', 'overlay', 'dismiss', 'key',
+  'init', 'show', 'overlay', 'toast', 'key', 'sidebar:toggle', 'job:menu',
   'bw:unlock', 'bw:lock', 'bw:saveKey', 'bw:totp',
   'tab:new', 'tab:select', 'tab:close', 'tab:menu', 'tab:move', 'tab:reopen', 'group:menu', 'group:update',
   'nav', 'address', 'zoom', 'print', 'find', 'find:stop', 'downloads:menu', 'openIn', 'retryLogin', 'copyUrl',

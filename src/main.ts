@@ -28,7 +28,7 @@ import { explainText, toGlideRecord, fromGlideRecord } from './query';
 import { Meeting, Mail, meetingsFromLabels, meetingsFromIcs, parseMailItems, nextMeeting, currentMeeting, READ_CALENDAR, READ_INBOX } from './calendar';
 
 // Heights shared with the renderer (it draws these strips; web views sit below them).
-const L = { sidebar: 200, header: 44, tabstrip: 34, toolbar: 38, bookmarks: 30, banner: 30, panelHead: 40, handle: 6 };
+const L = { sidebar: 200, slim: 56, minMain: 720, toast: 340, header: 44, tabstrip: 34, toolbar: 38, bookmarks: 30, banner: 30, panelHead: 40, handle: 6 };
 const APP_ID = 'au.personal.sn-dev-desktop';
 
 type Section = 'today' | 'work' | 'browser' | 'code' | 'tools' | 'notes' | 'outlook' | 'teams' | 'claude' | 'settings';
@@ -56,7 +56,7 @@ const titleCounts = new Set<WebAppName>(); // apps whose page title carries an u
 const authBlocked = new Map<string, string>(); // env id -> why REST calls are paused
 const logSeen = new Map<string, Set<string>>();
 const liveNotifications = new Set<Notification>(); // kept referenced so click handlers survive GC
-const smoke = { external: [] as string[], notifications: [] as { kind: string; title: string; body: string; silent: boolean }[], sounds: [] as string[] };
+const smoke = { external: [] as string[], notifications: [] as { kind: string; title: string; body: string; silent: boolean }[], sounds: [] as string[], lastMenu: null as Electron.Menu | null };
 
 const state = {
   section: 'today' as Section,
@@ -125,6 +125,7 @@ function push(message?: string | null) {
       update: updateState,
       muted: muted(),
       panelWidth: panelWidth(),
+      panelFloat: panelFloats(),
       layout: L,
     });
   });
@@ -237,6 +238,7 @@ function appView(name: WebAppName): WebContentsView {
     if (s === 'devtools') wc.openDevTools({ mode: 'detach' });
     else void runShortcut(s, wc);
   });
+  wc.on('before-mouse-event', (_e, i) => { if (i.type === 'mouseDown') pageMouseDown(wc); });
   wc.on('context-menu', (_e, p) => {
     const items: Electron.MenuItemConstructorOptions[] = [];
     if (p.misspelledWord) {
@@ -469,7 +471,7 @@ let panelAnim: number | null = null; // current width while sliding
 
 function panelWidth() {
   const [w] = win ? win.getContentSize() : [1440];
-  const max = Math.max(320, w - px(L.sidebar) - 420);
+  const max = Math.max(320, w - sidebarW() - 420);
   return Math.round(Math.min(max, Math.max(320, store.data.panel.width || cfg.panelWidth)));
 }
 
@@ -528,6 +530,18 @@ function px(n: number) {
   return Math.round(n * (cfg.uiScale / 100));
 }
 
+function sidebarW() {
+  return px(store.data.sidebarCollapsed ? L.slim : L.sidebar);
+}
+
+/** On a narrow window the panel floats over the page (and closes when you click the page) instead of squashing it. */
+function panelFloats() {
+  if (!win || win.isDestroyed() || !store.data.panel.open) return false;
+  const [w] = win.getContentSize();
+  return w - sidebarW() - panelWidth() < px(L.minMain);
+}
+
+let lastFloat = false;
 function layout() {
   if (!win || win.isDestroyed()) return;
   const [w, h] = win.getContentSize();
@@ -535,8 +549,11 @@ function layout() {
   const hide = state.overlay || state.dragging;
   const pw = panelAnim ?? (p.open ? panelWidth() : 0);
   const panelOn = pw > 0 && !hide;
-  const mainX = px(L.sidebar) + (p.side === 'left' ? pw : 0);
-  const mainW = Math.max(0, w - px(L.sidebar) - pw);
+  const float = panelFloats();
+  if (float !== lastFloat) { lastFloat = float; push(); }
+  const side = sidebarW();
+  const mainX = side + (p.side === 'left' && !float ? pw : 0);
+  const mainW = Math.max(0, w - side - (float ? 0 : pw));
 
   const main = hide ? undefined : visibleMainView();
   const panelView = panelOn && p.app !== state.section ? appViews.get(p.app) : undefined;
@@ -544,11 +561,71 @@ function layout() {
   const top = px(state.section === 'browser' ? browserTop() : L.header);
   if (main) main.setBounds({ x: mainX, y: top, width: mainW, height: Math.max(0, h - top) });
   if (panelView) {
-    const x = p.side === 'right' ? w - pw + px(L.handle) : px(L.sidebar);
+    const x = p.side === 'right' ? w - pw + px(L.handle) : side;
     panelView.setBounds({ x, y: px(L.panelHead), width: Math.max(0, pw - px(L.handle)), height: Math.max(0, h - px(L.panelHead)) });
   }
+  // Views stack in the order they were added: a floating panel, then the toast, go on top.
+  const onTop = [float ? panelView : undefined, toastShown ? toastView : undefined].filter((v): v is WebContentsView => !!v);
+  const tail = win.contentView.children.slice(-onTop.length);
+  if (onTop.some((v, i) => tail[i] !== v)) for (const v of onTop) win.contentView.addChildView(v);
+  placeToast();
   tabs.touch(main);
   for (const [n, v] of appViews) if (v === main || v === panelView) appLastUsed.set(n, Date.now());
+}
+
+/** A click on the page closes a floating panel, like any drawer. */
+function pageMouseDown(wc: Electron.WebContents) {
+  if (!store.data.panel.open || !panelFloats()) return;
+  if (appViews.get(store.data.panel.app)?.webContents === wc && state.section !== store.data.panel.app) return;
+  void setPanel({ open: false });
+}
+
+// ---------- toasts ----------
+// Web pages draw over the app's own window, so toasts get a small view of their own that sits on top of everything.
+
+let toastView: WebContentsView | null = null;
+let toastShown = false;
+let toastHeight = 0; // CSS pixels
+let toastTimer: NodeJS.Timeout | null = null;
+const toastNow = { text: '', kind: '' };
+
+async function showToast(text: string, kind: 'info' | 'error') {
+  if (!toastView) {
+    toastView = new WebContentsView({ webPreferences: { sandbox: true } });
+    toastView.setBackgroundColor('#00000000');
+    toastView.webContents.on('before-mouse-event', (_e, i) => { if (i.type === 'mouseDown') hideToast(); });
+    toastView.setVisible(false);
+    win.contentView.addChildView(toastView);
+    await toastView.webContents.loadFile(path.join(__dirname, 'renderer', 'toast.html'));
+  }
+  const wc = toastView.webContents;
+  wc.setZoomFactor(cfg.uiScale / 100);
+  toastView.setBounds({ ...toastView.getBounds(), width: px(L.toast), height: px(240) }); // the width the text wraps at
+  const dark = cfg.theme === 'dark' || (cfg.theme === 'system' && nativeTheme.shouldUseDarkColors);
+  toastHeight = Number(await wc.executeJavaScript(`show(${JSON.stringify({ text, kind, dark })})`)) || 60;
+  Object.assign(toastNow, { text, kind });
+  toastShown = true;
+  toastView.setVisible(true);
+  layout();
+  if (toastTimer) clearTimeout(toastTimer);
+  toastTimer = setTimeout(hideToast, kind === 'error' ? 15000 : 7000);
+}
+
+function hideToast() {
+  toastShown = false;
+  toastView?.setVisible(false);
+  if (toastTimer) clearTimeout(toastTimer);
+}
+
+/** Bottom right of the page, never over a right-hand panel, docked or floating (Teams' message box lives down there). */
+function placeToast() {
+  if (!toastView || !toastShown) return;
+  const [w, h] = win.getContentSize();
+  const p = store.data.panel;
+  const right = p.open && p.side === 'right' ? w - panelWidth() : w;
+  const tw = px(L.toast);
+  const th = Math.ceil(toastHeight * (cfg.uiScale / 100));
+  toastView.setBounds({ x: Math.max(0, right - tw), y: Math.max(0, h - th), width: tw, height: th });
 }
 
 async function show(section: Section, envId?: string) {
@@ -607,6 +684,7 @@ async function runShortcut(s: ShortcutAction | Shortcut, source?: Electron.WebCo
     case 'print': wc?.print(); return;
     case 'bookmark': if (inBrowser) { const t = tabs.activeTab(state.env); if (t) addBookmark(state.env, t.view?.webContents.getURL() || t.url, t.title); } return;
     case 'bookmarksBar': store.data.bookmarksBar = !store.data.bookmarksBar; store.save(); layout(); push(); return;
+    case 'sidebar': return void ipcInvoke('sidebar:toggle');
     case 'panelOutlook': case 'panelTeams': case 'panelClaude': {
       const name = s === 'panelOutlook' ? 'outlook' : s === 'panelTeams' ? 'teams' : 'claude';
       const p = store.data.panel;
@@ -949,11 +1027,30 @@ function handle(channel: string, fn: (...args: any[]) => unknown) {
   ipcMain.handle(channel, (_e, ...args) => fn(...args));
 }
 
+/** Native menus can't be clicked by the smoke test, so it gets the menu instead of a popup. */
+function popupMenu(items: Electron.MenuItemConstructorOptions[]) {
+  const m = Menu.buildFromTemplate(items);
+  if (isSmoke()) smoke.lastMenu = m;
+  else m.popup({ window: win });
+}
+
 function registerIpc() {
   handle('init', () => ({ envs: cfg.envs, schema: SCHEMA, defaults: DEFAULTS, shortcutNames: SHORTCUT_ACTIONS }));
   handle('show', (section: Section, envId?: string) => show(section, envId));
   handle('overlay', (on: boolean) => { state.overlay = on; layout(); });
-  handle('dismiss', () => push(null));
+  handle('toast', (text: string, kind: string) => (text ? showToast(String(text).slice(0, 400), kind === 'error' ? 'error' : 'info') : hideToast()));
+  handle('sidebar:toggle', () => { store.data.sidebarCollapsed = !store.data.sidebarCollapsed; store.save(); layout(); push(); });
+  handle('job:menu', (kind: 'claude' | 'focus', sysId: string) => {
+    const run = (ch: string, ...args: unknown[]) => () => void ipcInvoke(ch, ...args);
+    popupMenu(kind === 'claude' ? [
+      { label: 'Analyse requirements', click: run('work:analyse', sysId, 'analyse') },
+      { label: 'Draft test steps', click: run('work:analyse', sysId, 'tests') },
+      { label: 'Draft a work note update', click: run('work:analyse', sysId, 'worknote') },
+    ] : [
+      { label: `Focus for ${cfg.focusMinutes} min`, click: run('focus:start', cfg.focusMinutes, sysId) },
+      { label: `Focus for ${cfg.focusLongMinutes} min`, click: run('focus:start', cfg.focusLongMinutes, sysId) },
+    ]);
+  });
   handle('key', (e: KeyEvent) => {
     const s = matchShortcut(e);
     if (!s || s === 'devtools') return false;
@@ -1526,6 +1623,7 @@ app.whenReady().then(async () => {
     bookmark: addBookmark,
     openInEnv: (envId, url) => void openInEnv(envId, url),
     matchShortcut: (input) => matchShortcut({ ctrl: input.control || input.meta, shift: input.shift, alt: input.alt, code: input.code, key: input.key, type: input.type }),
+    onMouseDown: pageMouseDown,
   });
   if (cfg.restoreTabs) tabs.restore(store.data.session);
 
@@ -1557,6 +1655,7 @@ app.whenReady().then(async () => {
   if (isSmoke()) {
     require('./smoke-hook').run({
       win, cfg, bw, state, store, tabs, appViews, smoke, unread, authBlocked,
+      toast: () => ({ shown: toastShown, ...toastNow, bounds: toastView?.getBounds() }), toastView: () => toastView, panelFloats,
       show, sync, analyse, pasteToClaude, setPanel, appView, runSelfTest, exportBackup, importBackup, layout,
       refreshCalendar, readInbox, meetingTick,
     });

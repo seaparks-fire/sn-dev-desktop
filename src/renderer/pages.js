@@ -63,24 +63,16 @@ function briefing(now) {
   const today = S.jobs.filter((j) => dueStatus(j, now) === 'today');
   const p1 = S.jobs.filter((j) => /^[12]\b/.test(j.priority));
   const open = S.store.todos.filter((t) => !t.done);
+  // Only what needs you soon: what's due, and the next meeting. Counts live on the cards and in the sidebar.
+  const nm = nextMeeting(now);
+  const cur = inMeeting(now);
   const facts = [
     overdue.length && h('span', { class: 'pill p2' }, `${overdue.length} overdue`),
     today.length && h('span', { class: 'pill p3' }, `${today.length} due today`),
-    p1.length && h('span', { class: 'pill' }, `${plural(p1.length, 'high-priority job')}`),
-    h('span', { class: 'pill' }, plural(S.jobs.length, 'job')),
-    open.length && h('span', { class: 'pill' }, plural(open.length, 'to-do')),
-    S.cfg.showBadges && S.unread.outlook && h('span', { class: 'pill' }, plural(S.unread.outlook, 'unread email')),
-    S.cfg.showBadges && S.unread.teams && h('span', { class: 'pill' }, plural(S.unread.teams, 'unread chat')),
-    S.queue.length && h('span', { class: 'pill' }, `${S.queue.length} unassigned in your groups`),
+    S.calendar.source && (cur ? h('span', { class: 'pill p3' }, `In ${cur.title} until ${timeOf(cur.end)}`)
+      : nm ? h('span', { class: 'pill' + (minsUntil(nm.start, now) <= 15 ? ' p3' : '') }, `Next: ${nm.title} at ${timeOf(nm.start)} (in ${fmtMins(Math.max(0, minsUntil(nm.start, now)))})`)
+        : S.meetings.length ? h('span', { class: 'pill' }, 'No more meetings today') : null),
   ].filter(Boolean);
-  const nm = nextMeeting(now);
-  const cur = inMeeting(now);
-  const load = dayLoad(now);
-  const meetingLine = S.calendar.source && (S.meetings.length || cur) ? h('div', { class: 'toolbar', style: 'margin:0' },
-    cur ? h('span', { class: 'pill p3' }, `In ${cur.title} until ${timeOf(cur.end)}`)
-      : nm ? h('span', { class: 'pill' + (minsUntil(nm.start, now) <= 15 ? ' p3' : '') }, `Next: ${nm.title} at ${timeOf(nm.start)} (in ${fmtMins(Math.max(0, minsUntil(nm.start, now)))})`) : h('span', { class: 'pill' }, 'No more meetings today'),
-    h('span', { class: 'pill' }, `${plural(S.meetings.filter((m) => !m.allDay).length, 'meeting')} · ${fmtMins(load.meeting)}`),
-    h('span', { class: 'pill' + (load.free < 90 ? ' p2' : '') }, `${fmtMins(load.free)} of dev time left`)) : null;
   // Suggest exactly one next step, so there's no deciding to do.
   const firstFocus = S.store.focus[0];
   const next = overdue[0] || today[0] || (firstFocus && firstFocus.startsWith('job:') && S.jobs.find((j) => j.sysId === firstFocus.slice(4))) || p1[0];
@@ -89,8 +81,7 @@ function briefing(now) {
     h('div', { class: 'hero-top' }, h('h2', {}, `${greeting(now)}${S.cfg.userName ? ', ' + S.cfg.userName : ''}`),
       h('span', { class: 'muted' }, now.toLocaleDateString('en-AU', { weekday: 'long', day: 'numeric', month: 'long' }), ' · synced ', S.syncing ? 'now…' : ago(S.lastSync))),
     !S.bw.unlocked ? h('div', { class: 'toolbar', style: 'margin:0' }, h('span', {}, 'Unlock Bitwarden to log in and sync your jobs.'), h('button', { class: 'primary', onclick: openUnlock }, 'Unlock')) : null,
-    h('div', { class: 'toolbar', style: 'margin:0' }, ...facts),
-    meetingLine,
+    facts.length ? h('div', { class: 'toolbar', style: 'margin:0' }, ...facts) : null,
     S.pausedForMeeting ? h('div', { class: 'nextup' }, `Timer on ${S.pausedForMeeting.jobNumber} paused for ${S.pausedForMeeting.title}.`, h('button', { onclick: () => api.call('resume:paused') }, `▶ Resume ${S.pausedForMeeting.jobNumber} now`)) : null,
     next ? h('div', { class: 'nextup' }, h('span', { class: 'section-label' }, 'Start with'), ' ',
       h('button', { class: 'link', onclick: () => goJob(next.sysId) }, next.number), ' ', next.shortDescription, ' ',
@@ -157,9 +148,9 @@ PAGES.today = function () {
     i.value = '';
     render(true);
     $('todoinput').focus();
-  } }, h('input', { id: 'todoinput', placeholder: `Add a to-do (${S.cfg.quickAddShortcut} from anywhere)`, 'aria-label': 'New to-do', style: 'flex:1 1 240px' }),
-  h('select', { 'aria-label': 'Link to a job' }, h('option', { value: '' }, 'No job'), ...S.jobs.map((j) => h('option', { value: j.sysId }, `${j.number} · ${j.shortDescription.slice(0, 40)}`))),
-  h('button', { class: 'primary' }, 'Add'));
+  } }, h('input', { id: 'todoinput', placeholder: 'Add a to-do', title: `${S.cfg.quickAddShortcut} adds one from anywhere`, 'aria-label': 'New to-do', style: 'flex:1 1 140px; min-width:0' }),
+  h('select', { 'aria-label': 'Link to a job', style: 'flex:0 1 130px; min-width:0' }, h('option', { value: '' }, 'No job'), ...S.jobs.map((j) => h('option', { value: j.sysId }, `${j.number} · ${j.shortDescription.slice(0, 40)}`))),
+  h('button', { class: 'primary', style: 'flex:none' }, 'Add'));
 
   const todoRow = (t) => h('li', {
     class: 'todo', draggable: t.done ? null : 'true',
@@ -219,9 +210,13 @@ const openApp = (a) => api.call('panel:toggle', a).then(() => { if (!S.store.pan
 function meetingsCard(now) {
   if (!S.cfg.readCalendar && !S.cfg.calendarIcsUrl) return null;
   const ms = S.meetings;
+  const load = dayLoad(now);
+  const timed = ms.filter((m) => !m.allDay).length;
   return h('div', { class: 'card' },
     h('div', { class: 'toolbar', style: 'margin:0' }, h('span', { class: 'section-label', style: 'flex:1' }, 'Meetings today'),
       h('button', { class: 'icon', 'aria-label': 'Refresh meetings', title: S.calendar.updated ? `Updated ${ago(S.calendar.updated)}` : 'Refresh', onclick: () => api.call('cal:refresh') }, '⟳')),
+    timed ? h('div', { class: 'muted' }, `${plural(timed, 'meeting')} · ${fmtMins(load.meeting)} · `,
+      h('span', { class: load.free < 90 ? 'error' : '' }, `${fmtMins(load.free)} of dev time left`)) : null,
     ms.length ? h('ul', { class: 'plain meetings' }, ...ms.map((m) => {
       const past = !m.allDay && new Date(m.end) <= now;
       const nowOn = !m.allDay && new Date(m.start) <= now && !past;
@@ -238,13 +233,17 @@ function inboxCard() {
   if (!S.cfg.readInbox) return null;
   const unreadMail = S.inbox.filter((m) => m.unread);
   const list = (unreadMail.length ? unreadMail : S.inbox).slice(0, 6);
+  // Outlook's own count covers the whole inbox; the list only has what's on its screen. Show the bigger, so it matches the badge.
+  const total = Math.max(S.unread.outlook || 0, unreadMail.length);
+  const more = total - Math.min(unreadMail.length, list.length);
   return h('div', { class: 'card' },
-    h('div', { class: 'toolbar', style: 'margin:0' }, h('span', { class: 'section-label', style: 'flex:1' }, unreadMail.length ? `Unread email (${unreadMail.length})` : 'Recent email'),
+    h('div', { class: 'toolbar', style: 'margin:0' }, h('span', { class: 'section-label', style: 'flex:1' }, total ? `Unread email (${total})` : 'Recent email'),
       h('button', { class: 'icon', 'aria-label': 'Refresh email', onclick: () => api.call('inbox:refresh') }, '⟳')),
     list.length ? h('ul', { class: 'plain mail' }, ...list.map((m) => h('li', {},
       h('button', { class: 'mailrow', onclick: () => openApp('outlook'), title: m.preview },
         h('span', { class: 'from' + (m.unread ? ' unread' : '') }, m.from), h('span', { class: 'muted tiny' }, m.when),
         h('span', { class: 'subj' }, m.subject))))) : null,
+    total && more > 0 ? h('button', { class: 'link plain tiny', onclick: () => openApp('outlook') }, `${more} more unread in Outlook`) : null,
     h('div', { class: 'muted tiny' }, S.inboxStatus || (list.length ? '' : 'Nothing to show yet.')));
 }
 
@@ -316,12 +315,9 @@ function jobDetail(j) {
       h('button', { class: 'primary', onclick: () => act(() => api.call('work:open', j.sysId, S.cfg.workEnv)) }, `Open in ${S.cfg.workEnv}`),
       r && r.jobSysId === j.sysId
         ? h('button', { onclick: () => act(() => api.call('timer:stop')) }, '■ Stop ', h('span', { 'data-start': r.start }, fmtDur(Date.now() - new Date(r.start))))
-        : h('button', { onclick: () => act(() => api.call('timer:start', j.sysId)) }, '▶ Start timer'),
-      S.focusSession ? null : focusButtons(j.sysId)),
-    h('div', { class: 'toolbar', style: 'margin:0' },
-      h('button', { class: 'claude', onclick: () => act(() => api.call('work:analyse', j.sysId, 'analyse')) }, 'Analyse with Claude'),
-      h('button', { class: 'claude', onclick: () => act(() => api.call('work:analyse', j.sysId, 'tests')) }, 'Draft test steps'),
-      h('button', { class: 'claude', onclick: () => act(() => api.call('work:analyse', j.sysId, 'worknote')) }, 'Draft update')),
+        : h('button', { onclick: () => act(() => api.call('timer:start', j.sysId)), title: 'Start timing this job' }, '▶ Timer'),
+      S.focusSession ? null : h('button', { 'aria-haspopup': 'menu', onclick: () => api.call('job:menu', 'focus', j.sysId), title: 'Start the timer and silence alerts' }, 'Focus ▾'),
+      h('button', { class: 'claude', 'aria-haspopup': 'menu', onclick: () => api.call('job:menu', 'claude', j.sysId), title: 'Analyse, draft test steps or draft an update' }, 'Claude ▾')),
     j.description ? h('div', { class: 'note' }, j.description) : null,
     h('div', { class: 'section-label' }, j.table === 'sc_task' ? 'Requirements (catalog variables)' : 'Details'),
     j.vars.length ? h('dl', { class: 'kv' }, ...j.vars.flatMap((v) => [h('dt', {}, v.label), h('dd', {}, v.value)])) : h('div', { class: 'muted' }, 'None'),

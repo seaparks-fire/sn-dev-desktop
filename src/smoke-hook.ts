@@ -57,6 +57,7 @@ export async function run(ctx: any) {
   await ctx.show('work');
   await sleep(300);
   await shot('03-work');
+  await step('jobButtons', () => ui(`[...document.querySelectorAll('#page .card .toolbar button')].map((b) => b.textContent).filter((t) => /Open in|timer|Focus|Claude|Draft|Analyse/i.test(t))`));
 
   // ----- browser: login, navigation lock, PROD guard -----
   await step('devLogin', async () => {
@@ -203,6 +204,63 @@ export async function run(ctx: any) {
     ctx.layout();
     return { width: ctx.store.data.panel.width, leftX: b.x };
   });
+  // ----- narrow windows: floating panel, collapsed sidebar, toasts -----
+  await step('panelFloat', async () => {
+    const [w0, h0] = ctx.win.getContentSize();
+    await call('show', 'browser', 'DEV');
+    ctx.store.data.panel.width = 480;
+    ctx.win.setContentSize(1280, 900);
+    await sleep(300);
+    const narrow = ctx.panelFloats();
+    const main = ctx.tabs.activeView('DEV').getBounds();
+    const kids = ctx.win.contentView.children;
+    const onTop = kids.slice(-2).includes(ctx.appViews.get('teams'));
+    const floatClass = await ui(`document.body.classList.contains('panel-float')`);
+    await call('show', 'settings');
+    await sleep(400);
+    await shot('07c-options-floating-panel');
+    const optionsScrollsSideways = await ui(`(() => { const p = document.getElementById('page'); return p.scrollWidth > p.clientWidth + 2; })()`);
+    await call('show', 'browser', 'DEV');
+    await sleep(200);
+    const page = ctx.tabs.activeView('DEV').webContents;
+    page.sendInputEvent({ type: 'mouseDown', x: 40, y: 40, button: 'left', clickCount: 1 });
+    page.sendInputEvent({ type: 'mouseUp', x: 40, y: 40, button: 'left', clickCount: 1 });
+    const closedByClick = !!(await until(() => !ctx.store.data.panel.open, 3000));
+    ctx.win.setContentSize(1800, 900);
+    await sleep(300);
+    await call('panel:toggle', 'teams');
+    const wide = ctx.panelFloats();
+    const mainWide = ctx.tabs.activeView('DEV').getBounds().width;
+    ctx.win.setContentSize(w0, h0);
+    await sleep(300);
+    return { narrow, mainX: main.x, mainW: main.width, onTop, floatClass, optionsScrollsSideways, closedByClick, wide, mainWide };
+  });
+  await step('sidebarSlim', async () => {
+    await call('sidebar:toggle');
+    await sleep(300);
+    const x = ctx.tabs.activeView('DEV').getBounds().x;
+    const width = await ui(`document.getElementById('side').getBoundingClientRect().width`);
+    const named = await ui(`[...document.querySelectorAll('#nav .navbtn[aria-label]')].length`);
+    await shot('05b-browser-slim-sidebar');
+    await call('sidebar:toggle');
+    await sleep(200);
+    return { x, width, named, back: ctx.tabs.activeView('DEV').getBounds().x, saved: ctx.store.data.sidebarCollapsed };
+  });
+  await step('toastView', async () => {
+    await ui(`toast('Saved. This one is long enough that it has to wrap onto a second line in the toast.')`);
+    await until(() => ctx.toast().shown && ctx.toast().text.startsWith('Saved.'), 3000);
+    await sleep(100);
+    const t = ctx.toast();
+    const [w, h] = ctx.win.getContentSize();
+    const panelLeft = ctx.appViews.get('teams').getBounds().x - 6;
+    const kids = ctx.win.contentView.children;
+    const top = kids[kids.length - 1] === ctx.toastView();
+    await shot('05c-toast', ctx.toastView().webContents); // window captures don't include child views
+    ctx.toastView().webContents.sendInputEvent({ type: 'mouseDown', x: 60, y: 20, button: 'left', clickCount: 1 });
+    const hidden = !!(await until(() => !ctx.toast().shown, 3000));
+    return { text: t.text.slice(0, 6), bottom: t.bounds.y + t.bounds.height === h, besidePanel: t.bounds.x + t.bounds.width === panelLeft, top, wraps: t.bounds.height > 70, hidden, bounds: t.bounds, w, h, panelLeft };
+  });
+  await call('show', 'today');
   await step('mute', async () => {
     const before = ctx.smoke.notifications.length;
     await call('notify:mute', 'hour');
@@ -271,6 +329,11 @@ export async function run(ctx: any) {
   await call('show', 'today');
   await sleep(500);
   await shot('07b-today-meetings-email');
+  await step('inboxCard', () => ui(`(() => {
+    const head = [...document.querySelectorAll('.card .section-label')].map((x) => x.textContent).find((t) => /email/i.test(t));
+    const more = [...document.querySelectorAll('.card button.link')].map((b) => b.textContent).find((t) => /more unread/.test(t)) || '';
+    return head + '|' + more + '|' + S.unread.outlook;
+  })()`));
   await call('panel:close');
 
   // ----- Today, to-dos, timer, notes, closed jobs -----
@@ -303,6 +366,7 @@ export async function run(ctx: any) {
   await call('show', 'today');
   await sleep(400);
   await shot('08-today-full');
+  await step('todayHeader', () => ui(`[...document.querySelectorAll('.hero .toolbar .pill')].map((p) => p.textContent)`));
   await step('closedJob', async () => {
     await fetch(`${base}/test-drop-incident`);
     await ctx.sync();
@@ -403,6 +467,17 @@ export async function run(ctx: any) {
     const res = await call('tools:review', 'DEV', 'sp_widget', 'w1');
     const text = await until(() => ctx.appViews.get('claude').webContents.executeJavaScript(`document.getElementById('composer').innerText`), 5000);
     return { res, ok: /review this ServiceNow widget html "Allowance form"/i.test(String(text)) && /Widget CSS/.test(String(text)) };
+  });
+  await step('jobMenus', async () => {
+    await call('job:menu', 'focus', 't1');
+    const focus = ctx.smoke.lastMenu.items.map((i: any) => i.label);
+    await call('job:menu', 'claude', 't1');
+    const claude = ctx.smoke.lastMenu.items.map((i: any) => i.label);
+    await ctx.appViews.get('claude').webContents.executeJavaScript(`document.getElementById('composer').innerText = ''`);
+    ctx.smoke.lastMenu.items[1].click();
+    const text = await until(async () => { const t = await ctx.appViews.get('claude').webContents.executeJavaScript(`document.getElementById('composer').innerText`); return /draft test steps/i.test(t) && t; }, 5000);
+    ctx.smoke.lastMenu = null; // results get JSON-stringified, and menus are circular
+    return { focus, claude, tests: !!text };
   });
   await call('show', 'tools');
   await ui(`TOOLS_UI.tool = 'execmap'; TOOLS_UI.env = 'DEV'; TOOLS_UI.execTable = 'incident'; render(true); runTool('execmap', () => sndd.call('tools:execMap', 'DEV', 'incident'))`);
