@@ -9,11 +9,18 @@ jobs:
   test:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v5
         with: { node-version: 22, cache: npm }
       - run: npm ci
+      # Ubuntu runners need Electron's sandbox helper owned by root, otherwise Electron refuses to start.
+      - run: sudo chown root node_modules/electron/dist/chrome-sandbox && sudo chmod 4755 node_modules/electron/dist/chrome-sandbox
       - run: xvfb-run -a npm test
+      - if: failure()
+        uses: actions/upload-artifact@v5
+        with:
+          name: test-screenshots
+          path: /tmp/sndd-*/out
 
   windows:
     needs: test
@@ -21,8 +28,8 @@ jobs:
     permissions:
       contents: write # to attach the installer to a release when you push a v* tag
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v5
         with: { node-version: 22, cache: npm }
       - run: npm ci
       - run: npm run build
@@ -31,7 +38,7 @@ jobs:
         env:
           CSC_IDENTITY_AUTO_DISCOVERY: false
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v5
         with:
           name: SN-Dev-Desktop-Setup
           path: release/*.exe
