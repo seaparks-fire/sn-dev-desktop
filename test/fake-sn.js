@@ -32,7 +32,9 @@ function table(name, q, auth, log) {
   const x = (nm, type, target, set, by, at) => ({ name: v(nm), type: v(type), target_name: v(target), action: v('INSERT_OR_UPDATE'), update_set: v(set, set), sys_updated_by: v(by), sys_updated_on: v(at) });
   switch (name) {
     case 'sc_task': return q.includes('assigned_toISEMPTY') ? QUEUE : [TASK];
-    case 'incident': return q.includes('assigned_toISEMPTY') || log.dropIncident ? [] : [INCIDENT()];
+    case 'incident':
+      if (q.startsWith('number=')) return [{ sys_id: v('i1') }];
+      return q.includes('assigned_toISEMPTY') || log.dropIncident ? [] : [INCIDENT()];
     case 'sc_item_option_mtom': return [
       { request_item: v('r1'), 'sc_item_option.item_option_new.question_text': v('Cost centre'), 'sc_item_option.value': v('From HR profile') },
       { request_item: v('r1'), 'sc_item_option.item_option_new.question_text': v('Editable by'), 'sc_item_option.value': v('HR team only') },
@@ -42,7 +44,9 @@ function table(name, q, auth, log) {
       { element_id: v('i1'), element: v('comments'), value: v('Contractors see an empty page.'), sys_created_on: v('2026-12-10 07:00:00'), sys_created_by: v('Pat Caller') },
     ];
     case 'sys_attachment': return [{ table_sys_id: v('t1'), file_name: v('requirements_v3.docx') }];
-    case 'sys_update_set': return [{ sys_id: v('us1'), name: v('STRY0042 Allowance'), application: v('global', 'Global'), sys_updated_on: v('2026-12-09 00:00:00') }];
+    case 'sys_update_set':
+      if (q.startsWith('name=')) return prod ? [] : [{ sys_id: v('us1'), state: v('in progress'), sys_updated_on: v('2026-12-09 00:00:00'), application: v('global', 'Global') }];
+      return [{ sys_id: v('us1'), name: v('STRY0042 Allowance'), application: v('global', 'Global'), sys_updated_on: v('2026-12-09 00:00:00') }];
     case 'sys_update_xml':
       if (q.startsWith('sys_updated_by=')) return [x('sys_script_include_si1', 'Script Include', 'AllowanceUtils', 'STRY0042 Allowance', 'stephen', '2026-12-10 01:00:00'), x('sys_script_br1', 'Business Rule', 'Set cost centre', 'Default', 'stephen', '2026-12-10 02:00:00')];
       if (q.startsWith('update_set=us1')) return [x('sys_script_include_si1', 'Script Include', 'AllowanceUtils', 'STRY0042 Allowance', 'stephen', '2026-12-08 01:00:00')];
@@ -61,10 +65,58 @@ function table(name, q, auth, log) {
           script: v(prod ? 'var AllowanceUtils = Class.create();\nreturn "";' : 'var AllowanceUtils = Class.create();\nreturn gs.getUser().getCostCentre();\n// new line') }];
       }
       return [{ sys_id: v('si1'), name: v('AllowanceUtils'), script: v('var AllowanceUtils = Class.create();\nAllowanceUtils.prototype = {\n  getCostCentre: function(userId) {\n    return "";\n  }\n};') }];
-    case 'sys_script': return [{ sys_id: v('br1'), name: v('Set cost centre'), script: v('current.u_cc = new AllowanceUtils().getCostCentre(current.requested_for);') }];
+    case 'sys_script':
+      if (q.startsWith('collectionIN')) return [
+        { sys_id: v('br2'), name: v('Task: set number'), collection: v('task'), when: v('before', 'before'), order: v('50'), action_insert: v('true'), action_update: v('false'), action_delete: v('false'), action_query: v('false'), filter_condition: v(''), condition: v(''), advanced: v('true') },
+        { sys_id: v('br3'), name: v('Incident: notify caller'), collection: v('incident'), when: v('async', 'async'), order: v('100'), action_insert: v('false'), action_update: v('true'), action_delete: v('false'), action_query: v('false'), filter_condition: v('state=6'), condition: v(''), advanced: v('true') },
+        { sys_id: v('br4'), name: v('Incident: validate'), collection: v('incident'), when: v('before', 'before'), order: v('100'), action_insert: v('true'), action_update: v('true'), action_delete: v('false'), action_query: v('false'), filter_condition: v(''), condition: v(''), advanced: v('true') },
+      ];
+      return [{ sys_id: v('br1'), name: v('Set cost centre'), script: v('current.u_cc = new AllowanceUtils().getCostCentre(current.requested_for);') }];
     case 'sys_metadata': return q === 'sys_id=0123456789abcdef0123456789abcdef' ? [{ sys_class_name: v('sys_script_include'), sys_name: v('AllowanceUtils') }] : [];
-    case 'sys_user': return q.startsWith('user_name=') ? [{ sys_id: v('me1'), name: v('Stephen Dev') }] : [];
-    case 'sys_user_has_role': return [{ 'role.name': v('admin') }];
+    case 'sys_user':
+      if (q === 'user_name=itiluser') return [{ sys_id: v('u-itil'), name: v('Itil User') }];
+      return q.startsWith('user_name=') ? [{ sys_id: v('me1'), name: v('Stephen Dev') }] : [];
+    case 'sys_user_has_role': return q.startsWith('user=u-itil') ? [{ 'role.name': v('itil') }] : [{ 'role.name': v('admin') }];
+    // ----- dev tools set 2 -----
+    case 'sys_db_object': return q === 'name=incident' ? [{ 'super_class.name': v('task') }] : [{ 'super_class.name': v('') }];
+    case 'sc_cat_item': return q.includes('Allowance request') || q.includes('c1') ? [{ sys_id: v('c1'), name: v('Allowance request'), sys_class_name: v('sc_cat_item', 'Catalog Item'), short_description: v('Request an allowance'), active: v('true'), category: v('cat', 'HR'), workflow: v(''), flow_designer_flow: v('f1', 'Allowance fulfilment'), sc_catalogs: v('') }] : [];
+    case 'io_set_item': return [{ variable_set: v('vs1', 'Requester details'), 'variable_set.type': v('one_to_one', 'Single-Row') }, { variable_set: v('vs2', 'Cost lines'), 'variable_set.type': v('one_to_many', 'Multi-Row') }];
+    case 'item_option_new': return [
+      { sys_id: v('v1'), name: v('cost_centre'), question_text: v('Cost centre'), type: v('8', 'Reference'), mandatory: v('true'), order: v('100'), reference: v('cmn_cost_center', 'Cost Center'), default_value: v(''), active: v('true'), variable_set: v(''), cat_item: v('c1') },
+      { sys_id: v('v2'), name: v('requested_for'), question_text: v('Requested for'), type: v('31', 'Requested For'), mandatory: v('true'), order: v('10'), reference: v(''), default_value: v(''), active: v('true'), variable_set: v('vs1', 'Requester details'), cat_item: v('') },
+    ];
+    case 'catalog_ui_policy': return [{ short_description: v('Hide cost centre for HR'), active: v('true'), order: v('100'), catalog_conditions: v('requested_for.department=HR'), applies_catalog: v('true'), applies_req_item: v('false'), applies_sc_task: v('false'), variable_set: v('') }];
+    case 'catalog_script_client': return [{ sys_id: v('cs1'), name: v('Default cost centre'), type: v('onLoad'), active: v('true'), cat_variable: v(''), ui_type: v('All'), variable_set: v('') }];
+    case 'sys_script_client': return [{ sys_id: v('cl1'), name: v('Set priority hint'), table: v(q.includes('incident') ? 'incident' : 'task'), type: v('onChange'), field_name: v('impact', 'Impact'), ui_type: v('Desktop') }];
+    case 'sys_ui_policy': return [{ short_description: v('Make CI mandatory'), table: v('incident'), order: v('100'), on_load: v('true'), run_scripts: v('false'), conditions: v('state=2'), global: v('true') }];
+    case 'sys_data_policy2': return [];
+    case 'sys_flow_record_trigger': return [];
+    case 'wf_workflow_version': return [];
+    case 'sp_widget':
+      if (q.startsWith('sys_id!=')) return [{ sys_id: v('w2'), name: v('Allowance dashboard'), id: v('allowance-dash') }];
+      return [{ sys_id: v('w1'), name: v('Allowance form'), id: v('allowance-form'), sys_updated_on: v('2026-12-09 00:00:00'), sys_updated_by: v('stephen'),
+        template: v('<div class="allowance">{{c.data.costCentre}}</div>'), css: v('.allowance { color: red }'), script: v('data.costCentre = "";'), client_script: v('api.controller = function() {};') }];
+    case 'sp_instance': return [
+      { sys_id: v('i1'), title: v(''), 'sp_column.sp_row.sp_container.sp_page': v('p1'), 'sp_column.sp_row.sp_container.sp_page.id': v('allowance'), 'sp_column.sp_row.sp_container.sp_page.title': v('Allowance') },
+      { sys_id: v('i2'), title: v(''), 'sp_column.sp_row.sp_container.sp_page': v('p1'), 'sp_column.sp_row.sp_container.sp_page.id': v('allowance'), 'sp_column.sp_row.sp_container.sp_page.title': v('Allowance') },
+      { sys_id: v('i3'), title: v(''), 'sp_column.sp_row.sp_container.sp_page': v('p2'), 'sp_column.sp_row.sp_container.sp_page.id': v('index'), 'sp_column.sp_row.sp_container.sp_page.title': v('Home') },
+    ];
+    case 'm2m_sp_widget_dependency': return [{ sp_dependency: v('d1', 'Chart.js') }];
+    case 'm2m_sp_ng_pro_sp_widget': return [];
+    case 'sys_audit': return [{ fieldname: v('priority'), oldvalue: v('3'), newvalue: v('2'), user: v('analyst'), sys_created_on: v('2026-12-10 09:00:00'), reason: v('') }];
+    case 'sys_security_acl': return [
+      { sys_id: v('a1'), name: v('incident'), operation: v('read', 'read'), active: v('true'), admin_overrides: v('true'), condition: v(''), advanced: v('false'), script: v('') },
+      { sys_id: v('a2'), name: v('task'), operation: v('write', 'write'), active: v('true'), admin_overrides: v('true'), condition: v('active=true'), advanced: v('true'), script: v('answer = true;') },
+    ];
+    case 'sys_security_acl_role': return [{ sys_security_acl: v('a1'), 'sys_user_role.name': v('itil') }, { sys_security_acl: v('a2'), 'sys_user_role.name': v('sn_incident_write') }];
+    case 'sys_remote_update_set': return prod ? [{ sys_id: v('r1'), state: v('committed'), sys_updated_on: v('2026-12-10 05:00:00') }] : [];
+    case 'sysevent': return [{ name: v('incident.updated'), state: v('processed'), parm1: v(''), parm2: v(''), queue: v(''), processed: v('2026-12-10 09:00:01'), sys_created_on: v('2026-12-10 09:00:00') }];
+    case 'sys_email': return [{ sys_id: v('e1'), subject: v('INC0231455 updated'), type: v('send-ignored'), recipients: v(''), direct: v(''), error_string: v('No recipients'), sys_created_on: v('2026-12-10 09:00:02') }];
+    case 'sysevent_email_action': return [{ name: v('Incident updated'), collection: v('incident'), generation_type: v('engine'), event_name: v(''), action_insert: v('false'), action_update: v('true'), condition: v('active=true'), recipient_fields: v('caller_id'), recipient_groups: v('') }];
+    case 'sys_properties': return [
+      { name: v('x_allow.max_amount'), value: v(prod ? '500' : '1000'), type: v('integer'), description: v('Max allowance'), private: v('false') },
+      { name: v('x_allow.api_key'), value: v('s3cret'), type: v('password2'), description: v('Key'), private: v('false') },
+    ];
     default: return [];
   }
 }
@@ -93,13 +145,14 @@ function start(cb) {
         if (url.pathname === '/api/sn_cicd/testsuite/results/res1') return send(200, 'application/json', JSON.stringify({ result: { rolledup_test_success_count: 7, rolledup_test_failure_count: 1, rolledup_test_error_count: 0, rolledup_test_skip_count: 2 } }));
         return send(404, 'application/json', '{}');
       }
+      if (url.pathname.startsWith('/api/now/stats/')) return send(200, 'application/json', JSON.stringify({ result: { stats: { count: '42' } } }));
       if (url.pathname.startsWith('/api/now/table/')) {
         const name = url.pathname.split('/').pop();
         const q = url.searchParams.get('sysparm_query') || '';
         log.api.push({ table: name, user: auth, query: q });
         let rows = table(name, q, auth, log);
         const like = !q.startsWith('name=') && q.match(/LIKE([^^]+)/);
-        if (like && name !== 'syslog') rows = rows.filter((r) => Object.values(r).some((f) => String(f.value).includes(like[1])));
+        if (like && name !== 'syslog' && !q.startsWith('sys_id!=')) rows = rows.filter((r) => Object.values(r).some((f) => String(f.value).includes(like[1])));
         return send(200, 'application/json', JSON.stringify({ result: rows }));
       }
       return send(404, 'application/json', '{}');
@@ -141,6 +194,10 @@ function start(cb) {
     const [, env, rest] = url.pathname.match(/^\/(\w+)(\/.*)?$/) || [];
     if (!env) return send(404, 'text/plain', 'not found');
     if (!rest || rest === '/') return send(302, 'text/plain', '', { location: `/${env}/login.do` });
+    if (rest === '/sys_update_xml_list.do') {
+      log.xmlExports = (log.xmlExports || 0) + 1;
+      return send(200, 'application/xml', '<?xml version="1.0"?><xml><sys_update_xml><name>sys_script_include_si1</name></sys_update_xml></xml>', { 'content-disposition': 'attachment; filename="sys_update_xml.xml"' });
+    }
     if (rest === '/login.do') {
       return send(200, 'text/html', page(`${env} login`, `<form method="post" action="/${env}/login-submit"><input id="user_name" name="user_name"><input id="user_password" name="user_password" type="password"><button id="sysverb_login" type="submit">Log in</button></form>`));
     }

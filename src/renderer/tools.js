@@ -1,11 +1,13 @@
 // Dev tools page.
 'use strict';
 
-const TOOL_LIST = [
-  ['changes', 'What I changed'], ['logs', 'Log tail'], ['slow', 'Slow transactions'], ['preflight', 'Update set pre-flight'],
-  ['rest', 'REST tester'], ['a11y', 'Accessibility check'], ['atf', 'ATF runner'], ['compare', 'Compare record'],
-  ['snippets', 'Snippets'], ['releases', 'Release checklist'], ['clones', 'Clone tracker'],
+const TOOL_GROUPS = [
+  ['Build', [['execmap', 'What runs on save'], ['catalog', 'Catalog item inspector'], ['widget', 'Widget usage'], ['acl', 'ACL viewer'], ['query', 'Encoded query'], ['snippets', 'Snippets']]],
+  ['Debug', [['logs', 'Log tail'], ['history', 'Record history'], ['email', 'Email & events'], ['slow', 'Slow transactions'], ['rest', 'REST tester'], ['a11y', 'Accessibility check']]],
+  ['Compare', [['compare', 'Compare record'], ['props', 'Property compare']]],
+  ['Release', [['changes', 'What I changed'], ['ustrack', 'Update set tracker'], ['preflight', 'Update set pre-flight'], ['atf', 'ATF runner'], ['releases', 'Release checklist'], ['clones', 'Clone tracker']]],
 ];
+const TOOL_LIST = TOOL_GROUPS.flatMap(([, tools]) => tools);
 const TOOLS_UI = { tool: 'changes', env: null, out: {}, logs: { on: false, rows: [], filter: '', timer: null, error: null } };
 const nonProd = () => S.cfg.envs.filter((e) => !e.prod);
 const toolEnv = () => TOOLS_UI.env || S.cfg.codeSearchEnv;
@@ -27,10 +29,16 @@ const envSelect = (envs, value, onchange, label = 'Environment') =>
   h('select', { 'aria-label': label, onchange: (e) => onchange(e.target.value) }, ...envs.map((e) => h('option', { value: e.id, selected: e.id === value }, e.id)));
 
 PAGES.tools = function () {
-  const tabs = h('div', { class: 'toolbar', role: 'tablist' }, ...TOOL_LIST.map(([id, label]) =>
-    h('button', { role: 'tab', 'aria-selected': String(TOOLS_UI.tool === id), class: TOOLS_UI.tool === id ? 'primary' : '', onclick: () => { TOOLS_UI.tool = id; render(true); } }, label)));
-  return [tabs, TOOLS[TOOLS_UI.tool]()];
+  const tabs = h('div', { class: 'toolgroups', role: 'tablist', 'aria-label': 'Dev tools' }, ...TOOL_GROUPS.map(([group, tools]) => h('div', { class: 'toolgroup' },
+    h('span', { class: 'section-label' }, group),
+    ...tools.map(([id, label]) => h('button', { role: 'tab', 'aria-selected': String(TOOLS_UI.tool === id), class: TOOLS_UI.tool === id ? 'primary' : '', onclick: () => { TOOLS_UI.tool = id; render(true); } }, label)))));
+  const label = (TOOL_LIST.find(([id]) => id === TOOLS_UI.tool) || [])[1];
+  return [tabs, h('h2', { class: 'toolh' }, label), TOOLS[TOOLS_UI.tool]()];
 };
+
+/** "Review with Claude" for a script record. */
+const reviewBtn = (envId, table, sysId) => (sysId ? h('button', { class: 'claude small', title: 'Paste this script into your Claude Project for a review', onclick: () => act(() => api.call('tools:review', envId, table, sysId)) }, 'Review') : null);
+const openBtn = (envId, table, sysId) => (sysId ? h('button', { class: 'small', onclick: () => api.call('env:open', envId, `/${table}.do?sys_id=${sysId}`) }, 'Open') : null);
 
 const TOOLS = {
   changes() {
@@ -160,7 +168,8 @@ const TOOLS = {
         const changed = r.fields.filter((f) => !f.same);
         return [h('p', { class: 'muted' }, `${C.a}: updated ${fmtWhen(r.a.updatedOn)} by ${r.a.updatedBy} · ${C.b}: updated ${fmtWhen(r.b.updatedOn)} by ${r.b.updatedBy}`),
           changed.length ? null : h('p', {}, 'Identical in both environments.'),
-          ...changed.map((f) => h('div', { class: 'card', style: 'margin-bottom:12px' }, h('strong', {}, f.field),
+          h('div', { class: 'toolbar' }, h('span', { class: 'muted' }, 'Review with Claude:'), reviewBtn(C.a, C.table, r.a.sysId) && h('span', {}, C.a, ' ', reviewBtn(C.a, C.table, r.a.sysId)), h('span', {}, C.b, ' ', reviewBtn(C.b, C.table, r.b.sysId))),
+        ...changed.map((f) => h('div', { class: 'card', style: 'margin-bottom:12px' }, h('strong', {}, f.field),
             h('pre', { class: 'code diff' }, ...f.rows.map(([k, line]) => h('div', { class: k === '+' ? 'add' : k === '-' ? 'del' : '' }, `${k} ${line}`)))))];
       }),
     ];

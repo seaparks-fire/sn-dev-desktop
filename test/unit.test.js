@@ -148,3 +148,22 @@ test('mail: message list items parsed, unread detected, junk skipped', () => {
   ]);
   assert.deepEqual(m.map((x) => [x.from, x.subject, x.when, x.unread]), [['Sam Analyst', 'RE: thing', '10:42 am', true], ['Pat Caller', 'Hello', 'Yesterday', false]]);
 });
+
+const qry = require('../dist/query');
+
+test('query: explain ^OR, ^NQ, operators, ordering', () => {
+  const t = qry.explainText('active=true^priority<=2^ORurgency=1^NQstate=6^ORDERBYnumber');
+  assert.match(t, /active is true/);
+  assert.match(t, /priority is at most 2\s+OR\s+urgency is 1/);
+  assert.match(t, /OR \(new query\)/);
+  assert.match(t, /Sorted by number/);
+  assert.match(qry.explainText('short_descriptionLIKEcost^assigned_toISEMPTY'), /contains cost[\s\S]*assigned_to is empty/);
+});
+
+test('query: GlideRecord round trip, escaping, skipped calls', () => {
+  assert.match(qry.toGlideRecord('incident', "short_descriptionLIKEit's"), /addEncodedQuery\('short_descriptionLIKEit\\'s'\)/);
+  const r = qry.fromGlideRecord("var gr = new GlideRecord('sc_task');\ngr.addQuery('active', true);\ngr.addNullQuery('assigned_to');\ngr.addQuery('short_description', 'CONTAINS', 'cost');\nvar q = gr.addQuery('a', 1); q.addOrCondition('b', 2);");
+  assert.equal(r.table, 'sc_task');
+  assert.equal(r.query, 'active=true^assigned_toISEMPTY^short_descriptionLIKEcost^a=1');
+  assert.ok(r.skipped.some((x) => /addOrCondition/.test(x)));
+});

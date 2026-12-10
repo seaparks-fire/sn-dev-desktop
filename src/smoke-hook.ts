@@ -340,6 +340,70 @@ export async function run(ctx: any) {
     await call('clone:set', 'DEV', new Date(Date.now() + 5 * 86400_000).toISOString().slice(0, 10), '');
     return { snippets: ctx.store.data.snippets.map((x: any) => x.name), releases: ctx.store.data.releases.length };
   });
+  // ----- dev tools set 2 -----
+  await step('execMap', async () => {
+    const r = await call('tools:execMap', 'DEV', 'incident');
+    return { chain: r.chain, server: r.server.map((b: any) => `${b.when}:${b.order}:${b.name}`), client: r.client.length, policies: r.policies.length };
+  });
+  await step('catalogInspector', async () => {
+    const r = await call('tools:catalog', 'DEV', 'Allowance request');
+    return { vars: r.variables.map((v: any) => v.name), sets: r.sets.map((x: any) => x.type), md: /\| 100 \| Cost centre \| cost_centre \| Reference → Cost Center \| Yes/.test(r.markdown), flow: r.item.flow };
+  });
+  await step('catalogAtf', async () => {
+    const res = await call('tools:catalogAtf', 'DEV', 'Allowance request');
+    const text = await until(() => ctx.appViews.get('claude').webContents.executeJavaScript(`document.getElementById('composer').innerText`), 5000);
+    return { res, mentions: /draft ATF tests/.test(String(text)) && /Cost centre/.test(String(text)) };
+  });
+  await step('widgetUsage', async () => {
+    const r = await call('tools:widget', 'DEV', 'allowance-form');
+    return { pages: r.pages.map((p: any) => `${p.id}x${p.instances}`), embedded: r.embeddedIn.map((w: any) => w.id), deps: r.dependencies };
+  });
+  await step('queryTool', async () => {
+    const r = await call('tools:query', 'DEV', 'incident', 'active=true^priority<=2^ORurgency=1^ORDERBYDESCsys_updated_on');
+    const g = await call('tools:fromGlide', "var gr = new GlideRecord('incident');\ngr.addActiveQuery();\ngr.addQuery('priority', '<=', 2);\ngr.orderByDesc('sys_updated_on');");
+    return { count: r.count, explain: r.explain, glide: r.glide.includes("addEncodedQuery('active=true^priority<=2"), back: `${g.table}|${g.query}` };
+  });
+  await step('recordHistory', async () => {
+    const r = await call('tools:history', ['DEV', 'PROD'], 'incident', 'INC0231455');
+    return Object.fromEntries(Object.entries(r).map(([k, x]: any) => [k, x.error || x.changes.map((c: any) => `${c.field}:${c.from}>${c.to}`)]));
+  });
+  await step('aclViewer', async () => {
+    const r = await call('tools:acl', 'DEV', 'incident', '', 'itiluser');
+    return r.acls.map((a: any) => `${a.operation}:${a.name}:${a.roles.join('/')}:${a.userHasRole}`);
+  });
+  await step('updateSetTracker', async () => {
+    const r = await call('tools:usStatus', 'STRY0042 Allowance');
+    await call('tools:usFillRelease', 'STRY0042 Allowance', ['DEV', 'PROD']);
+    const rel = ctx.store.data.releases.find((x: any) => x.updateSet === 'STRY0042 Allowance');
+    return { DEV: r.DEV.status, PROD: r.PROD.status, TEST: r.TEST.status, ticked: Object.keys(rel.envs).sort().join(',') };
+  });
+  await step('updateSetBackup', async () => {
+    const before = ctx.tabs.downloads.length;
+    const n = await call('tools:usBackup', 'DEV');
+    await until(() => ctx.tabs.downloads.length > before && ctx.tabs.downloads[0].state === 'completed', 8000);
+    const d = ctx.tabs.downloads[0];
+    const ok = d && fs.existsSync(d.path) && fs.readFileSync(d.path, 'utf8').includes('sys_update_xml');
+    if (d && fs.existsSync(d.path)) fs.unlinkSync(d.path);
+    return { n, ok };
+  });
+  await step('emailTrace', async () => {
+    const r = await call('tools:email', 'DEV', 'incident', 'INC0231455');
+    return { emails: r.emails.map((m: any) => `${m.type}:${m.error}`), events: r.events.map((e: any) => e.name), rules: r.notifications.map((n: any) => `${n.name}:${n.trigger}`) };
+  });
+  await step('propCompare', async () => (await call('tools:props', 'DEV', 'PROD', 'x_allow')).map((x: any) => `${x.name}:${x.a}:${x.b}:${x.same}`));
+  await step('scriptReview', async () => {
+    const res = await call('tools:review', 'DEV', 'sp_widget', 'w1');
+    const text = await until(() => ctx.appViews.get('claude').webContents.executeJavaScript(`document.getElementById('composer').innerText`), 5000);
+    return { res, ok: /review this ServiceNow widget html "Allowance form"/i.test(String(text)) && /Widget CSS/.test(String(text)) };
+  });
+  await call('show', 'tools');
+  await ui(`TOOLS_UI.tool = 'execmap'; TOOLS_UI.env = 'DEV'; TOOLS_UI.execTable = 'incident'; render(true); runTool('execmap', () => sndd.call('tools:execMap', 'DEV', 'incident'))`);
+  await sleep(700);
+  await shot('13-tools-execmap');
+  await ui(`TOOLS_UI.tool = 'catalog'; TOOLS_UI.catKey = 'Allowance request'; render(true); runTool('catalog', () => sndd.call('tools:catalog', 'DEV', 'Allowance request'))`);
+  await sleep(700);
+  await shot('14-tools-catalog');
+
   await step('palette', async () => {
     await call('show', 'today');
     return ui(`paletteItems('INC0231455').map((i) => i.label).slice(0, 4)`);

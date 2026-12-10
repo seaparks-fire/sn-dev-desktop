@@ -239,3 +239,16 @@ dialog.palette input:focus-visible { outline: none; }
 .meetingnext { white-space: nowrap; overflow: hidden; }
 .meetingnext span:first-child { overflow: hidden; text-overflow: ellipsis; }
 .meetingnext.soon { color: var(--warn); }
+
+/* ---------- dev tools ---------- */
+.toolgroups { display: flex; flex-wrap: wrap; gap: 10px 20px; margin-bottom: var(--gap); }
+.toolgroup { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
+.toolgroup .section-label { margin-right: 2px; }
+.toolh { margin: 0 0 8px; font-size: 18px; }
+button.small { min-height: 24px; padding: 1px 8px; font-size: 12px; }
+.exec h3 { margin: 12px 0 6px; font-size: 13px; }
+.exec li { display: flex; gap: 8px; align-items: baseline; flex-wrap: wrap; }
+.when { display: inline-block; min-width: 64px; font-size: 11px; font-weight: 700; text-transform: uppercase; color: var(--muted); }
+.diffrow td.diff { background: var(--warn-bg); }
+.status-committed { color: var(--accent); font-weight: 700; }
+.status-missing { color: var(--muted); }

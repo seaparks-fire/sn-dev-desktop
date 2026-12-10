@@ -64,16 +64,28 @@ A personal Windows app for ServiceNow development: your environments in tabs wit
 
 **Code search:** uses ServiceNow's code search index when available, otherwise scans the script tables.
 
-**Dev tools:**
-- **What I changed:** your changes, grouped by update set, with anything in Default first
-- **Log tail:** live `syslog`
-- **Slow transactions**
-- **Update set pre-flight**, plus **Release notes with Claude**
-- **REST tester:** PROD is GET-only
-- **Accessibility check:** axe-core on the open page
-- **ATF runner**
-- **Compare a record** across environments
-- **Snippets, Release checklist, Clone tracker**
+**Dev tools**, grouped:
+- **Build:**
+  - **What runs on save:** every business rule, client script, UI and data policy, flow and workflow on a table, in run order, including what's inherited from parent tables
+  - **Catalog item inspector:** variables (with sets and multi-row sets), UI policies, client scripts and fulfilment on one page, as a Markdown spec or a Claude ATF draft
+  - **Widget usage:** pages, embedding widgets, dependencies
+  - **ACL viewer:** with a check of whether a user's roles meet each ACL
+  - **Encoded query:** plain English, match count and samples, and GlideRecord code in both directions
+  - **Snippets**
+- **Debug:**
+  - **Log tail**
+  - **Record history:** sys_audit, across environments
+  - **Email & events:** why a notification did or didn't send
+  - **Slow transactions**
+  - **REST tester:** PROD is GET-only
+  - **Accessibility check:** axe-core on the open page
+- **Compare:** a record's scripts across environments, and **system properties** (secrets are never shown)
+- **Release:**
+  - **What I changed:** anything in Default listed first
+  - **Update set tracker:** status in every environment, fills in the release checklist, and backs up your in-progress sets as XML before a clone
+  - **Pre-flight**, plus Claude release notes
+  - **ATF runner**, **Release checklist**, **Clone tracker**
+- **Review with Claude:** on code search results, compared records, the execution map, catalog scripts and widgets
 
 **Options:** every setting in the app, searchable, applied as you change it. It covers:
 - theme, accent colour, interface size, density, and the sidebar's order
@@ -107,7 +119,7 @@ A personal Windows app for ServiceNow development: your environments in tabs wit
 
 ## Developing
 
-- `npm test`: build, 15 unit tests, then **59 end-to-end checks** against `test/fake-sn.js` and `test/fake-bw.js`. It needs a display (`xvfb-run` on Linux). Set `SNDD_VERBOSE=1` for full results; screenshots are saved for each run.
+- `npm test`: build, 17 unit tests, then **71 end-to-end checks** against `test/fake-sn.js` and `test/fake-bw.js`. It needs a display (`xvfb-run` on Linux). Set `SNDD_VERBOSE=1` for full results; screenshots are saved for each run.
 - **Code layout:**
   - `src/main.ts`: windows, layout, IPC
   - `src/tabs.ts`: browser tabs

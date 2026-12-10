@@ -23,6 +23,8 @@ import { EnvTabs, Shortcut, partitionFor } from './tabs';
 import { resolveAddress } from './address';
 import { exportData, importData } from './backup';
 import { startUpdater, UpdateState } from './updater';
+import { inspectCatalogItem, catalogMarkdown, executionMap, widgetUsage, runQuery, recordHistory, aclView, updateSetStatus, emailTrace, findProperties, compareProperties, reviewPrompt } from './devtools2';
+import { explainText, toGlideRecord, fromGlideRecord } from './query';
 import { Meeting, Mail, meetingsFromLabels, meetingsFromIcs, parseMailItems, nextMeeting, currentMeeting, READ_CALENDAR, READ_INBOX } from './calendar';
 
 // Heights shared with the renderer (it draws these strips; web views sit below them).
@@ -1280,6 +1282,74 @@ function registerIpc() {
       .catch((e) => { state.atf = { ...state.atf!, error: (e as Error).message }; })
       .finally(() => push());
   });
+  // ----- more dev tools (read-only) -----
+  handle('tools:catalog', (envId: string, key: string) => withSn(envId, async (sn) => {
+    const r = await inspectCatalogItem(sn, key);
+    if (!r) throw new Error(`No catalog item called "${key}" on ${envId}`);
+    return { ...r, markdown: catalogMarkdown(r) };
+  }));
+  handle('tools:catalogAtf', async (envId: string, key: string) => {
+    const r = await withSn(envId, (sn) => inspectCatalogItem(sn, key));
+    if (!r) throw new Error('Catalog item not found');
+    return pasteToClaude(`Task: draft ATF tests for this catalog item instead of the usual analysis. One test per meaningful path (each UI policy and client script behaviour, mandatory fields, MRVS rows), using standard catalog ATF steps (Open a Catalog Item, Set Variable Values, Validate Variable Values, Variable State Validation, Submit a Catalog Item, Validate Record).\n\n${catalogMarkdown(r)}`, 'Catalog item');
+  });
+  handle('tools:execMap', (envId: string, table: string) => withSn(envId, (sn) => executionMap(sn, table)));
+  handle('tools:widget', (envId: string, key: string) => withSn(envId, async (sn) => {
+    const r = await widgetUsage(sn, key);
+    if (!r) throw new Error(`No widget "${key}" on ${envId}`);
+    return r;
+  }));
+  handle('tools:query', (envId: string, table: string, query: string) => withSn(envId, async (sn) => ({
+    ...(await runQuery(sn, table, query)), explain: explainText(query), glide: toGlideRecord(table, query),
+  })));
+  handle('tools:fromGlide', (code: string) => {
+    const r = fromGlideRecord(code);
+    return { ...r, explain: r.query ? explainText(r.query) : '' };
+  });
+  handle('tools:history', async (envIds: string[], table: string, key: string) => {
+    const out: Record<string, unknown> = {};
+    for (const id of envIds) {
+      try { out[id] = (await withSn(id, (sn) => recordHistory(sn, table, key))) ?? { error: 'Record not found' }; } catch (e) { out[id] = { error: (e as Error).message }; }
+    }
+    return out;
+  });
+  handle('tools:acl', (envId: string, table: string, field: string, user: string) => withSn(envId, (sn) => aclView(sn, table, field, user)));
+  handle('tools:usStatus', async (name: string) => {
+    const out: Record<string, unknown> = {};
+    await Promise.all(cfg.envs.map(async (e) => {
+      try { out[e.id] = await withSn(e.id, (sn) => updateSetStatus(sn, name)); } catch (err) { out[e.id] = { status: 'error', error: (err as Error).message }; }
+    }));
+    return out;
+  });
+  handle('tools:usFillRelease', (name: string, applied: string[]) => {
+    let r = store.data.releases.find((x) => x.updateSet === name);
+    if (!r) { r = { id: newId(), updateSet: name, envs: {}, checks: {}, created: new Date().toISOString() }; store.data.releases.push(r); }
+    for (const id of applied) r.envs[id] = true;
+    store.save();
+    push(`Release checklist updated for ${name}`);
+  });
+  handle('tools:usBackup', async (envId: string) => {
+    const env = envById(envId);
+    if (!env) throw new Error('Unknown environment');
+    const sets = await withSn(envId, (sn, me) => myUpdateSets(sn, me));
+    if (!sets.length) return 0;
+    // Downloads through the environment's own signed-in tab, exactly like using the list's XML export yourself.
+    const t = await tabs.ensure(env.id);
+    for (const s of sets) t.view!.webContents.downloadURL(`${env.url}/sys_update_xml_list.do?XML&sysparm_query=${encodeURIComponent(`update_set=${s.sysId}`)}`);
+    push(`Backing up ${sets.length} update set${sets.length === 1 ? '' : 's'} to your Downloads folder. Each file holds every change in the set; restore with Import XML.`);
+    return sets.length;
+  });
+  handle('tools:email', (envId: string, table: string, key: string) => withSn(envId, async (sn) => {
+    const r = await emailTrace(sn, table, key);
+    if (!r) throw new Error('Record not found');
+    return r;
+  }));
+  handle('tools:props', async (envA: string, envB: string, term: string) => {
+    const [a, b] = await Promise.all([withSn(envA, (sn) => findProperties(sn, term)), withSn(envB, (sn) => findProperties(sn, term))]);
+    return compareProperties(a, b);
+  });
+  handle('tools:review', async (envId: string, table: string, sysId: string) =>
+    pasteToClaude(await withSn(envId, (sn) => reviewPrompt(sn, table, sysId)), 'Script'));
   handle('tools:slow', (envId: string) => withSn(envId, (sn, me) => slowTransactions(sn, me, cfg.slowHours, cfg.slowThresholdMs)));
   handle('env:open', async (envId: string, p: string) => {
     const env = envById(envId);
@@ -1313,7 +1383,7 @@ function registerIpc() {
       const av = ra?.fields[f] ?? '', bv = rb?.fields[f] ?? '';
       return { field: f, same: av === bv, rows: av === bv ? [] : diffLines(av, bv) };
     });
-    return { a: ra && { updatedOn: ra.updatedOn, updatedBy: ra.updatedBy }, b: rb && { updatedOn: rb.updatedOn, updatedBy: rb.updatedBy }, fields };
+    return { a: ra && { sysId: ra.sysId, updatedOn: ra.updatedOn, updatedBy: ra.updatedBy }, b: rb && { sysId: rb.sysId, updatedOn: rb.updatedOn, updatedBy: rb.updatedBy }, fields };
   });
   const upsert = <T extends { id: string }>(list: T[], item: T) => {
     const i = item.id ? list.findIndex((x) => x.id === item.id) : -1;

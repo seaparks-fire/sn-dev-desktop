@@ -384,8 +384,8 @@ PAGES.code = function () {
     out.push(h('p', { class: 'muted' }, `${plural(r.hits.length, 'matching line')} · ${r.method === 'api' ? "ServiceNow's code search index" : 'table scan of script fields'}`));
     for (const e of r.errors) out.push(h('p', { class: 'error' }, e));
     out.push(h('div', { class: 'hits' }, ...r.hits.map((hit) => h('div', { class: 'hit' },
-      h('div', {}, h('button', { class: 'link plain', style: 'font-weight:600', onclick: () => api.call('code:open', hit) }, hit.name || hit.sysId),
-        ' ', h('span', { class: 'muted' }, `${hit.label} · ${hit.field} · line ${hit.line}`)),
+      h('div', { class: 'toolbar', style: 'margin:0' }, h('button', { class: 'link plain', style: 'font-weight:600', onclick: () => api.call('code:open', hit) }, hit.name || hit.sysId),
+        h('span', { class: 'muted' }, `${hit.label} · ${hit.field} · line ${hit.line}`), reviewBtn(S.cfg.codeSearchEnv, hit.table, hit.sysId)),
       h('code', {}, hit.text)))));
   } else out.push(h('p', { class: 'muted' }, 'Searches script includes, business rules, client scripts, UI actions and policies, widgets and scripted REST.'));
   return out;
