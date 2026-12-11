@@ -684,6 +684,18 @@ export async function run(ctx: any) {
     ctx.tabs.close(t.id);
     return { ok, err };
   });
+  // MFA that starts on an email code, like PROD: Try another way, Biometric/FIDO2, Continue, then the key button (drawn late).
+  await step('passkeyFromEmailMfa', async () => {
+    await fetch(`${base}/test-mfa?on=email`);
+    const t = await ctx.tabs.newTab('DEV', `${base}/dev/login.do`);
+    const seen: string[] = [];
+    t.view.webContents.on('did-navigate', (_e: unknown, u: string) => seen.push(u.replace(base, '')));
+    const ok = !!(await until(() => t.view.webContents.getURL().endsWith('/dev/home?passkey=ok'), 20000));
+    const err = ok ? '' : await t.view.webContents.executeJavaScript(`(document.getElementById('err')?.textContent || '') + ' @ ' + location.pathname + ' ' + document.body.innerText.slice(0, 120)`).catch(() => '?');
+    await fetch(`${base}/test-mfa?on=0`);
+    ctx.tabs.close(t.id);
+    return { ok, err, seen };
+  });
   await step('palette', async () => {
     await call('show', 'today');
     return ui(`paletteItems('INC0231455').map((i) => i.label).slice(0, 4)`);

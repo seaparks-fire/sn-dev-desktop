@@ -56,10 +56,19 @@ export function looksLikeSso(url: string): boolean {
   return /SAMLRequest|SAMLResponse|[?&]wa=wsignin|oauth2\/(v2\.0\/)?authorize|\/adfs\/|\/\/login\.(microsoftonline|microsoft|windows)\.(com|net)\/|\/\/[^/]*\.(okta|oktapreview|onelogin|pingone|auth0)\.com\//i.test(url);
 }
 
-// A visible button or link offering a passkey (ServiceNow sign-in or MFA page).
-const PASSKEY_BUTTON = `[...document.querySelectorAll('button, a, input[type=button], input[type=submit], [role=button]')].find((e) => /passkey|security key/i.test(e.innerText || e.value || e.getAttribute('aria-label') || '') && e.offsetParent !== null)`;
-const HAS_PASSKEY_BUTTON = `!!${PASSKEY_BUTTON}`;
+// ServiceNow's MFA page, as seen on the real instances: it may start on an email code, with "Try another way to verify"
+// leading to a choice of methods ("Use Biometric authentication or FIDO2 Security key"), then a button that asks for the
+// passkey ("Log in using Biometric authentication or FIDO2 Security key"). Matched by visible text.
+const VISIBLE = `(e) => e.offsetParent !== null`;
+const PASSKEY_BUTTON = `[...document.querySelectorAll('button, a, input[type=button], input[type=submit], [role=button]')].find((e) => /passkey|security key|biometric/i.test(e.innerText || e.value || e.getAttribute('aria-label') || '') && (${VISIBLE})(e))`;
+const PASSKEY_METHOD = `[...document.querySelectorAll('input[type=radio]')].find((r) => /passkey|security key|biometric|fido/i.test((r.labels && r.labels[0] && r.labels[0].innerText) || (r.closest('label') || r.parentElement || {}).innerText || ''))`;
+const TRY_ANOTHER = `[...document.querySelectorAll('a, button, [role=button]')].find((e) => /try another way|another (way|method)|use a different/i.test(e.innerText || '') && (${VISIBLE})(e))`;
+const DETECT_LOGIN = `({ password: !!document.getElementById('user_password'), passkey: !!${PASSKEY_BUTTON}, method: !!${PASSKEY_METHOD}, other: !!${TRY_ANOTHER} })`;
 const PRESS_PASSKEY_BUTTON = `(() => { const b = ${PASSKEY_BUTTON}; if (b) b.click(); return !!b; })()`;
+const CHOOSE_PASSKEY_METHOD = `(() => { const r = ${PASSKEY_METHOD}; if (!r) return false; r.click(); const c = [...document.querySelectorAll('button, input[type=submit], input[type=button]')].find((b) => /continue|next|submit/i.test(b.innerText || b.value || '') && (${VISIBLE})(b)); if (c) c.click(); return !!c; })()`;
+const PRESS_TRY_ANOTHER = `(() => { const b = ${TRY_ANOTHER}; if (b) b.click(); return !!b; })()`;
+const LOGIN_PATH = /login|multifactor|mfa|auth|verify/i;
+const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
 const isLoginPage = (url: string) => /\/(login\.do|login_redirect\.do|login_with_sso\.do|logout\.do|login-submit)\b/i.test(url);
 
@@ -74,6 +83,7 @@ export class EnvTabs {
   private closed: SavedTab[] = [];
   private loginAttempt = new Map<string, number>(); // tab id -> time we submitted the login form
   private passkeyAttempt = new Map<string, number>(); // tab id -> when auto-login last pressed the passkey button
+  private mfaStep = new Map<string, number>(); // "<tab id>:<step>" -> when auto-login last took that MFA step
   private ssoBounce = new Map<string, number>(); // tab id -> when we last turned a single sign-on redirect into login.do
   private wanted = new Map<string, string>(); // tab id -> the page it was opening when it was sent to sign in
   private sessionsReady = new Set<string>();
@@ -647,42 +657,62 @@ export class EnvTabs {
     let host = '';
     try { host = new URL(wc.getURL()).host; } catch { return; }
     if (host !== new URL(env.url).host) return; // never fill another site's form
-    const page = await wc.executeJavaScript(`({ password: !!document.getElementById('user_password'), passkey: ${HAS_PASSKEY_BUTTON} })`).catch(() => null) as { password: boolean; passkey: boolean } | null;
-    if (!page || (!page.password && !page.passkey)) return;
-    // A password form: fill it from Bitwarden and submit.
-    if (page.password) {
-      let c: BwItem;
-      try {
-        c = await this.d.bw.item(env.bitwardenItem, env.url);
-      } catch (e) {
-        this.d.push(`${env.id}: ${(e as Error).message}`);
-        return;
-      }
-      const last = this.loginAttempt.get(tab.id) ?? 0;
-      if (Date.now() - last < 30_000) {
-        this.autofillPaused.add(env.id);
-        this.d.push(`${env.id}: login failed, so auto-login is paused to avoid locking your account. Check the Bitwarden item, then click Retry login.`);
-        return;
-      }
-      const filled = await wc.executeJavaScript(loginScript(c.username, c.password)).catch(() => false);
-      if (filled) this.loginAttempt.set(tab.id, Date.now());
+    // ServiceNow draws its login and MFA pages after loading, so on those pages look a few times before giving up.
+    const url = wc.getURL();
+    const tries = LOGIN_PATH.test(new URL(url).pathname) ? 8 : 1;
+    for (let i = 0; i < tries; i++) {
+      if (i) await sleep(600);
+      if (tab.view?.webContents !== wc || wc.isDestroyed() || wc.getURL() !== url) return;
+      const page = await wc.executeJavaScript(DETECT_LOGIN).catch(() => null) as { password: boolean; passkey: boolean; method: boolean; other: boolean } | null;
+      if (!page) return;
+      if (page.password) return this.fillPassword(tab, env, wc);
+      if (page.passkey || page.method || page.other) return this.passkeyStep(tab, env, wc, page);
+    }
+  }
+
+  /** A password form: fill it from Bitwarden and submit. A second login page within 30 seconds means it failed: stop. */
+  private async fillPassword(tab: Tab, env: Env, wc: Electron.WebContents) {
+    let c: BwItem;
+    try {
+      c = await this.d.bw.item(env.bitwardenItem, env.url);
+    } catch (e) {
+      this.d.push(`${env.id}: ${(e as Error).message}`);
       return;
     }
-    // A passkey button (MFA or passwordless): press it as a user gesture, and the app's passkey answers it.
-    if (page.passkey && this.d.cfg.passkeys) {
-      const site = new URL(env.url).hostname;
-      const pks = await this.d.bw.passkeys(env.bitwardenItem, env.url).catch(() => []);
-      if (!pks.some((p) => rpIdAllowed(p.rpId, site))) return;
-      // Once per 30 seconds per tab: if it didn't work, the button is still there for you to press.
-      if (Date.now() - (this.passkeyAttempt.get(tab.id) ?? 0) < 30_000) return;
-      this.passkeyAttempt.set(tab.id, Date.now());
-      await wc.executeJavaScript(PRESS_PASSKEY_BUTTON, true).catch(() => undefined);
+    const last = this.loginAttempt.get(tab.id) ?? 0;
+    if (Date.now() - last < 30_000) {
+      this.autofillPaused.add(env.id);
+      this.d.push(`${env.id}: login failed, so auto-login is paused to avoid locking your account. Check the Bitwarden item, then click Retry login.`);
+      return;
     }
+    const filled = await wc.executeJavaScript(loginScript(c.username, c.password)).catch(() => false);
+    if (filled) this.loginAttempt.set(tab.id, Date.now());
+  }
+
+  /**
+   * The MFA page, when Bitwarden has a passkey for this site: press the passkey button, or pick the passkey method and
+   * continue, or take "Try another way" from the email code. Each step at most once per 30 seconds per tab, so a page
+   * that doesn't move on can't loop; if it stalls, the buttons are still there for you.
+   */
+  private async passkeyStep(tab: Tab, env: Env, wc: Electron.WebContents, page: { passkey: boolean; method: boolean; other: boolean }) {
+    if (!this.d.cfg.passkeys) return;
+    const site = new URL(env.url).hostname;
+    const pks = await this.d.bw.passkeys(env.bitwardenItem, env.url).catch(() => []);
+    if (!pks.some((p) => rpIdAllowed(p.rpId, site))) return;
+    const step = page.passkey ? 'press' : page.method ? 'choose' : 'other';
+    const key = `${tab.id}:${step}`;
+    if (Date.now() - (this.mfaStep.get(key) ?? 0) < 30_000) return;
+    this.mfaStep.set(key, Date.now());
+    if (step === 'press') this.passkeyAttempt.set(tab.id, Date.now());
+    // As a user gesture, so the page's passkey request counts as coming from a click.
+    await wc.executeJavaScript(step === 'press' ? PRESS_PASSKEY_BUTTON : step === 'choose' ? CHOOSE_PASSKEY_METHOD : PRESS_TRY_ANOTHER, true).catch(() => undefined);
+    // "Try another way" and the method list can change the page without loading a new one: look again shortly.
+    if (step !== 'press') setTimeout(() => void this.autofill(tab), 1200);
   }
 
   retryLogin(envId: string) {
     this.autofillPaused.delete(envId);
-    for (const t of this.forEnv(envId)) { this.loginAttempt.delete(t.id); this.passkeyAttempt.delete(t.id); }
+    for (const t of this.forEnv(envId)) { this.loginAttempt.delete(t.id); this.passkeyAttempt.delete(t.id); for (const k of this.mfaStep.keys()) if (k.startsWith(t.id + ':')) this.mfaStep.delete(k); }
     const t = this.activeTab(envId);
     if (t) void this.autofill(t);
   }
@@ -691,6 +721,7 @@ export class EnvTabs {
     this.autofillPaused.clear();
     this.loginAttempt.clear();
     this.passkeyAttempt.clear();
+    this.mfaStep.clear();
     for (const t of this.tabs) void this.autofill(t);
   }
 }

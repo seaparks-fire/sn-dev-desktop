@@ -108,7 +108,7 @@ A personal Windows app for ServiceNow development: your environments in tabs wit
   - If an instance refuses your login, background requests to it **pause** until you fix the Bitwarden item and run Self-test, so the app can't lock your account by retrying every few minutes.
   - A failed auto-login also stops after **one** attempt.
 - **What the app can change:** PROD is read-only, apart from what you do yourself in the browser. The REST tester is GET-only on PROD, and ATF runs are blocked there.
-- **Logins and navigation:** auto-login only ever fills your instance's own login page. **Passkeys:** when a ServiceNow page asks for a passkey (sign-in or MFA), the app answers from your Bitwarden vault, as the Bitwarden extension does in Chrome, instead of the Windows security key prompt. It only signs for the page's own address, only after you or auto-login press the button, and the private key never leaves your PC. Sign-ins always go through `[instance]/login.do`: if ServiceNow tries to send a tab to single sign-on, it goes to login.do instead, then on to the page you wanted. Tabs can't navigate to other sites.
+- **Logins and navigation:** auto-login only ever fills your instance's own login page. **Passkeys:** when a ServiceNow page asks for a passkey (sign-in or MFA), the app answers from your Bitwarden vault. If the MFA page starts on an email code, auto-login takes "Try another way" and picks Biometric/FIDO2 for you, as the Bitwarden extension does in Chrome, instead of the Windows security key prompt. It only signs for the page's own address, only after you or auto-login press the button, and the private key never leaves your PC. Sign-ins always go through `[instance]/login.do`: if ServiceNow tries to send a tab to single sign-on, it goes to login.do instead, then on to the page you wanted. Tabs can't navigate to other sites.
 - **Claude:** only receives what you paste and send. Names, emails and phone numbers are redacted first (each can be turned off).
 - **Local data** (`%APPDATA%\sn-dev-desktop`): settings in `config.json`, to-dos, notes and so on in `local.json`, and the Bitwarden API key encrypted by Windows. Your master password is never stored.
 
@@ -125,7 +125,7 @@ A personal Windows app for ServiceNow development: your environments in tabs wit
 
 ## Developing
 
-- `npm test`: build, a syntax check of the page scripts, 23 unit tests, then **95 end-to-end checks** against `test/fake-sn.js` and `test/fake-bw.js`. It needs a display (`xvfb-run` on Linux). Set `SNDD_VERBOSE=1` for full results; screenshots are saved for each run.
+- `npm test`: build, a syntax check of the page scripts, 23 unit tests, then **96 end-to-end checks** against `test/fake-sn.js` and `test/fake-bw.js`. It needs a display (`xvfb-run` on Linux). Set `SNDD_VERBOSE=1` for full results; screenshots are saved for each run.
 - **Code layout:**
   - `src/main.ts`: windows, layout, IPC
   - `src/tabs.ts`: browser tabs

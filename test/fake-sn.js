@@ -161,7 +161,7 @@ function start(cb) {
 
     if (url.pathname === '/test-drop-incident') { log.dropIncident = true; return send(200, 'text/plain', 'ok'); }
     // Single sign-on like a real gov instance: signed-out pages go to an identity provider. "strict" sends login.do there too.
-    if (url.pathname === '/test-mfa') { log.mfaMode = url.searchParams.get('on') === '1'; return send(200, 'text/plain', 'ok'); }
+    if (url.pathname === '/test-mfa') { log.mfaMode = url.searchParams.get('on') === '0' ? null : url.searchParams.get('on'); return send(200, 'text/plain', 'ok'); }
     if (url.pathname === '/test-sso') { log.ssoMode = url.searchParams.get('mode') === 'off' ? null : url.searchParams.get('mode'); return send(200, 'text/plain', 'ok'); }
     if (url.pathname === '/test-no-codesearch') { log.noCodeSearchApi = true; return send(200, 'text/plain', 'ok'); }
     if (url.pathname === '/claude') return send(200, 'text/html', page('Claude', '<div contenteditable="true" id="composer" style="border:1px solid #999;min-height:80px;padding:8px"></div>'));
@@ -208,9 +208,21 @@ function start(cb) {
     }
     // Passkey sign-in, checked for real: challenge, origin, rp id hash, user present + verified, and the ES256 signature.
     // /mfa-passkey asks for the passkey as soon as it loads, with no button, like some MFA pages.
-    if (rest === '/passkey-login' || rest === '/mfa-passkey') {
+    // /mfa-key is ServiceNow's key step as seen on a real instance: the button is drawn a moment after the page loads.
+    if (rest === '/mfa-code') {
+      return send(200, 'text/html', page(`${env} MFA`, `<div id="box"><h1>Verify your identity</h1><p>Enter the code sent to your email</p><input id="code">
+        <label><input type="checkbox"> Mobile: Set up Biometric authentication or FIDO2 Security key</label><button id="verify">Verify</button>
+        <a href="#" id="other">Try another way to verify</a></div>`, `
+        document.getElementById('other').onclick = (e) => { e.preventDefault(); setTimeout(() => {
+          document.getElementById('box').innerHTML = '<h1>Verify your identity</h1><label><input type="radio" name="m" value="key"> Use Biometric authentication or FIDO2 Security key</label>'
+            + '<label><input type="radio" name="m" value="email"> Get a verification code sent to you</label><button id="cont">Continue</button>';
+          document.getElementById('cont').onclick = () => { if (document.querySelector('input[value=key]').checked) location.href = '/${env}/mfa-key'; };
+        }, 300); };`));
+    }
+    if (rest === '/passkey-login' || rest === '/mfa-passkey' || rest === '/mfa-key') {
       const auto = rest === '/mfa-passkey';
-      return send(200, 'text/html', page(`${env} passkey ${auto ? 'MFA' : 'login'}`, `${auto ? '' : '<button id="go" type="button">Sign in with a passkey</button>'}<p id="err"></p>`, `
+      const drawn = rest === '/mfa-key';
+      return send(200, 'text/html', page(`${env} passkey ${auto ? 'MFA' : 'login'}`, `${auto || drawn ? '' : '<button id="go" type="button">Sign in with a passkey</button>'}<div id="later"></div><p id="err"></p>`, `
         const b64 = (u) => btoa(String.fromCharCode(...new Uint8Array(u))).replace(/\\+/g, '-').replace(/\\//g, '_').replace(/=+$/, '');
         const bytes = (s) => Uint8Array.from(atob(s.replace(/-/g, '+').replace(/_/g, '/')), (c) => c.charCodeAt(0));
         const go = async () => {
@@ -224,7 +236,8 @@ function start(cb) {
           } catch (e) { document.getElementById('err').textContent = String(e); }
         };
         if (document.getElementById('go')) document.getElementById('go').onclick = go;
-        ${auto ? 'go();' : ''}`));
+        ${auto ? 'go();' : ''}
+        ${drawn ? `setTimeout(() => { document.getElementById('later').innerHTML = '<button id="go">Log in using Biometric authentication or FIDO2 Security key</button><label><input type="checkbox"> Do not challenge for MFA on this browser for the next 8 hours</label><a href="#">Try another way to verify</a>'; document.getElementById('go').onclick = go; }, 800);` : ''}`));
     }
     if (rest === '/passkey-challenge') {
       log.passkeyChallenge = crypto.randomBytes(32).toString('base64url');
@@ -264,7 +277,7 @@ function start(cb) {
         log.logins.push({ env, user: p.get('user_name'), password: p.get('user_password'), at: Date.now() });
         const ok = USERS[`${p.get('user_name')}:${p.get('user_password')}`];
         if (ok && log.ssoMode && env === 'dev') return send(302, 'text/plain', '', { location: `/${env}/navpage.do`, 'set-cookie': 'sso_dev=1; Path=/' });
-        if (ok && log.mfaMode && env === 'dev') return send(302, 'text/plain', '', { location: `/${env}/mfa-passkey` });
+        if (ok && log.mfaMode && env === 'dev') return send(302, 'text/plain', '', { location: log.mfaMode === 'email' ? `/${env}/mfa-code` : `/${env}/mfa-passkey` });
         send(302, 'text/plain', '', { location: ok ? `/${env}/home` : `/${env}/login.do` });
       });
       return;
