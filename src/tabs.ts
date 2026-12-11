@@ -7,6 +7,7 @@ import type { Config, Env } from './config';
 import type { Bitwarden, BwItem } from './bitwarden';
 import type { Session, TabGroup, SavedTab, HistoryItem } from './store';
 import { loginScript, PROD_GUARD } from './inject';
+import { rpIdAllowed } from './passkey';
 import { newId } from './store';
 import { GROUP_COLORS } from './address';
 
@@ -81,6 +82,18 @@ export class EnvTabs {
 
   private env(id: string): Env {
     return this.d.cfg.envs.find((e) => e.id === id)!;
+  }
+
+  /**
+   * An MFA page that asks for the passkey as it loads gets no click to vouch for it, so it's answered once if the app
+   * filled this tab's password in the last 90 seconds (then not again for 30 seconds, so a failing page can't loop).
+   */
+  claimAutoPasskey(wc: Electron.WebContents): boolean {
+    const t = this.tabs.find((x) => x.view?.webContents === wc);
+    if (!t || !this.d.cfg.autoLogin || Date.now() - (this.loginAttempt.get(t.id) ?? 0) > 90_000) return false;
+    if (Date.now() - (this.passkeyAttempt.get(t.id) ?? 0) < 30_000) return false;
+    this.passkeyAttempt.set(t.id, Date.now());
+    return true;
   }
 
   /** The instance a ServiceNow tab belongs to (not popups or other windows). */
@@ -636,15 +649,15 @@ export class EnvTabs {
     if (host !== new URL(env.url).host) return; // never fill another site's form
     const page = await wc.executeJavaScript(`({ password: !!document.getElementById('user_password'), passkey: ${HAS_PASSKEY_BUTTON} })`).catch(() => null) as { password: boolean; passkey: boolean } | null;
     if (!page || (!page.password && !page.passkey)) return;
-    let c: BwItem;
-    try {
-      c = await this.d.bw.item(env.bitwardenItem, env.url);
-    } catch (e) {
-      this.d.push(`${env.id}: ${(e as Error).message}`);
-      return;
-    }
-    // A password form and a password to put in it: fill and submit.
-    if (page.password && c.password) {
+    // A password form: fill it from Bitwarden and submit.
+    if (page.password) {
+      let c: BwItem;
+      try {
+        c = await this.d.bw.item(env.bitwardenItem, env.url);
+      } catch (e) {
+        this.d.push(`${env.id}: ${(e as Error).message}`);
+        return;
+      }
       const last = this.loginAttempt.get(tab.id) ?? 0;
       if (Date.now() - last < 30_000) {
         this.autofillPaused.add(env.id);
@@ -655,16 +668,14 @@ export class EnvTabs {
       if (filled) this.loginAttempt.set(tab.id, Date.now());
       return;
     }
-    // Otherwise a passkey button (sign-in or MFA): press it as a user gesture, and the app's passkey answers it.
-    if (page.passkey && this.d.cfg.passkeys && c.passkeys.length) {
-      const last = this.passkeyAttempt.get(tab.id) ?? 0;
-      if (Date.now() - last < 30_000) {
-        this.autofillPaused.add(env.id);
-        this.d.push(`${env.id}: passkey sign-in didn't go through, so auto-login is paused. Try the passkey button yourself, or click Retry login.`);
-        return;
-      }
+    // A passkey button (MFA or passwordless): press it as a user gesture, and the app's passkey answers it.
+    if (page.passkey && this.d.cfg.passkeys) {
+      const site = new URL(env.url).hostname;
+      const pks = await this.d.bw.passkeys(env.bitwardenItem, env.url).catch(() => []);
+      if (!pks.some((p) => rpIdAllowed(p.rpId, site))) return;
+      // Once per 30 seconds per tab: if it didn't work, the button is still there for you to press.
+      if (Date.now() - (this.passkeyAttempt.get(tab.id) ?? 0) < 30_000) return;
       this.passkeyAttempt.set(tab.id, Date.now());
-      this.loginAttempt.set(tab.id, Date.now()); // counts as a sign-in for "carry on to the page you wanted"
       await wc.executeJavaScript(PRESS_PASSKEY_BUTTON, true).catch(() => undefined);
     }
   }

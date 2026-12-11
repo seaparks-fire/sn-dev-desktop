@@ -161,6 +161,7 @@ function start(cb) {
 
     if (url.pathname === '/test-drop-incident') { log.dropIncident = true; return send(200, 'text/plain', 'ok'); }
     // Single sign-on like a real gov instance: signed-out pages go to an identity provider. "strict" sends login.do there too.
+    if (url.pathname === '/test-mfa') { log.mfaMode = url.searchParams.get('on') === '1'; return send(200, 'text/plain', 'ok'); }
     if (url.pathname === '/test-sso') { log.ssoMode = url.searchParams.get('mode') === 'off' ? null : url.searchParams.get('mode'); return send(200, 'text/plain', 'ok'); }
     if (url.pathname === '/test-no-codesearch') { log.noCodeSearchApi = true; return send(200, 'text/plain', 'ok'); }
     if (url.pathname === '/claude') return send(200, 'text/html', page('Claude', '<div contenteditable="true" id="composer" style="border:1px solid #999;min-height:80px;padding:8px"></div>'));
@@ -206,11 +207,13 @@ function start(cb) {
       return send(200, 'application/xml', '<?xml version="1.0"?><xml><sys_update_xml><name>sys_script_include_si1</name></sys_update_xml></xml>', { 'content-disposition': 'attachment; filename="sys_update_xml.xml"' });
     }
     // Passkey sign-in, checked for real: challenge, origin, rp id hash, user present + verified, and the ES256 signature.
-    if (rest === '/passkey-login') {
-      return send(200, 'text/html', page(`${env} passkey login`, `<button id="go" type="button">Sign in with a passkey</button><p id="err"></p>`, `
+    // /mfa-passkey asks for the passkey as soon as it loads, with no button, like some MFA pages.
+    if (rest === '/passkey-login' || rest === '/mfa-passkey') {
+      const auto = rest === '/mfa-passkey';
+      return send(200, 'text/html', page(`${env} passkey ${auto ? 'MFA' : 'login'}`, `${auto ? '' : '<button id="go" type="button">Sign in with a passkey</button>'}<p id="err"></p>`, `
         const b64 = (u) => btoa(String.fromCharCode(...new Uint8Array(u))).replace(/\\+/g, '-').replace(/\\//g, '_').replace(/=+$/, '');
         const bytes = (s) => Uint8Array.from(atob(s.replace(/-/g, '+').replace(/_/g, '/')), (c) => c.charCodeAt(0));
-        document.getElementById('go').onclick = async () => {
+        const go = async () => {
           try {
             const ch = await (await fetch('/${env}/passkey-challenge')).json();
             const cred = await navigator.credentials.get({ publicKey: { challenge: bytes(ch.challenge), rpId: location.hostname, allowCredentials: [{ type: 'public-key', id: bytes(ch.credId) }], userVerification: 'required' } });
@@ -219,7 +222,9 @@ function start(cb) {
             const v = await res.json();
             if (v.ok) location.href = '/${env}/home?passkey=ok'; else document.getElementById('err').textContent = v.error;
           } catch (e) { document.getElementById('err').textContent = String(e); }
-        };`));
+        };
+        if (document.getElementById('go')) document.getElementById('go').onclick = go;
+        ${auto ? 'go();' : ''}`));
     }
     if (rest === '/passkey-challenge') {
       log.passkeyChallenge = crypto.randomBytes(32).toString('base64url');
@@ -259,6 +264,7 @@ function start(cb) {
         log.logins.push({ env, user: p.get('user_name'), password: p.get('user_password'), at: Date.now() });
         const ok = USERS[`${p.get('user_name')}:${p.get('user_password')}`];
         if (ok && log.ssoMode && env === 'dev') return send(302, 'text/plain', '', { location: `/${env}/navpage.do`, 'set-cookie': 'sso_dev=1; Path=/' });
+        if (ok && log.mfaMode && env === 'dev') return send(302, 'text/plain', '', { location: `/${env}/mfa-passkey` });
         send(302, 'text/plain', '', { location: ok ? `/${env}/home` : `/${env}/login.do` });
       });
       return;

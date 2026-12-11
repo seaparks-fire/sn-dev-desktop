@@ -637,7 +637,9 @@ export async function run(ctx: any) {
     const none = await ctx.bw.item('ServiceNow UAT', `${base}/uat`).then(() => 'found?!', (e: Error) => e.message);
     const twins = await ctx.bw.item('SN TWIN', `${base}/uat`).then(() => 'found?!', (e: Error) => e.message);
     const totp = await ctx.bw.totp(undefined, `${base}/prod`).catch((e: Error) => e.message);
-    return { byUrl, noName, none, twins, totp };
+    const sharedPassword = await ctx.bw.item('ServiceNow PK', `${base}/pkx`).then((c: any) => c.name, (e: Error) => e.message);
+    const passkeyFrom = (await ctx.bw.passkeys('ServiceNow PK', `${base}/pkx`)).map((p: any) => p.itemName);
+    return { byUrl, noName, none, twins, totp, sharedPassword, passkeyFrom };
   });
   await step('teamsUserAgent', () => ctx.appViews.get('teams').webContents.executeJavaScript('navigator.userAgent'));
   // Passkeys from Bitwarden: auto-login presses the passkey button; your click works too; a page script alone gets nothing.
@@ -671,6 +673,16 @@ export async function run(ctx: any) {
     ctx.tabs.close(t.id);
     await call('show', 'today');
     return { scriptOnly, ok, err };
+  });
+  // Password, then an MFA page that asks for the passkey as it loads (no button): answered because the app just signed in.
+  await step('passkeyAfterPassword', async () => {
+    await fetch(`${base}/test-mfa?on=1`);
+    const t = await ctx.tabs.newTab('DEV', `${base}/dev/login.do`);
+    const ok = !!(await until(() => t.view.webContents.getURL().endsWith('/dev/home?passkey=ok'), 12000));
+    const err = ok ? '' : await t.view.webContents.executeJavaScript(`document.getElementById('err')?.textContent || location.href`).catch(() => '?');
+    await fetch(`${base}/test-mfa?on=0`);
+    ctx.tabs.close(t.id);
+    return { ok, err };
   });
   await step('palette', async () => {
     await call('show', 'today');

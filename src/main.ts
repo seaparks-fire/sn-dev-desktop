@@ -163,7 +163,6 @@ async function withSn<T>(envId: string, fn: (sn: SnClient, me: string, env: Env)
     throw new Error(`${env.id}: paused after a failed login so your account isn't locked. Fix the Bitwarden item, then use Options › Self-test (or unlock again).`);
   }
   const c = await bw.item(env.bitwardenItem, env.url);
-  if (!c.password) throw new Error(`${env.id}: Bitwarden item "${c.name}" has a passkey but no password. Syncing jobs and the dev tools use ServiceNow's REST API, which needs the password.`);
   try {
     const out = await fn(new SnClient(env.url, c), c.username, env);
     if (authBlocked.delete(env.id)) push();
@@ -917,13 +916,16 @@ async function runSelfTest() {
     const checks: Check[] = [];
     if (bw.unlocked) {
       try {
+        const site = new URL(env.url).hostname;
+        const pks = (await bw.passkeys(env.bitwardenItem, env.url).catch(() => [])).filter((p) => rpIdAllowed(p.rpId, site));
+        checks.push({ name: 'Passkey', ok: pks.length ? true : null, detail: pks.length ? `For ${pks[0].rpId}, from "${pks[0].itemName}"` : 'None saved for this address (only needed if the instance asks for one)' });
         const found = await bw.refresh(env.bitwardenItem, env.url);
-        checks.push({ name: 'Bitwarden item', ok: true, detail: found.name === env.bitwardenItem ? `"${found.name}" found` : `Using "${found.name}" (saved for this address)` });
+        checks.push({ name: 'Password', ok: true, detail: found.name === env.bitwardenItem ? `From "${found.name}"` : `From "${found.name}" (saved for this address)` });
         authBlocked.delete(env.id);
         tabs.retryLogin(env.id);
         checks.push(...await withSn(env.id, (sn, me) => selfTest(sn, me, { isWorkEnv: env.id === cfg.workEnv, prod: !!env.prod }), { force: true }));
       } catch (e) {
-        checks.push({ name: e instanceof AuthError ? 'REST login' : 'Bitwarden item', ok: false, detail: (e as Error).message });
+        checks.push({ name: e instanceof AuthError ? 'REST login' : 'Password', ok: false, detail: (e as Error).message });
       }
     }
     const ext = tabs.extStatus.get(env.id);
@@ -1183,12 +1185,14 @@ function popupMenu(items: Electron.MenuItemConstructorOptions[]) {
 // ---------- passkeys ----------
 
 /**
- * A ServiceNow tab asks for a passkey (the env-preload only forwards requests that follow a click or the app's own
- * auto-login). Answered only for a tab of a configured instance, signing for that page's own origin, with a passkey
+ * A ServiceNow tab asks for a passkey. Answered only after a click or key press on the page (the preload reports that;
+ * page scripts can't fake it) or right after the app's own password auto-login on that tab, only for a configured instance, signing for that page's own origin, with a passkey
  * Bitwarden holds for that site. Returns null when there's nothing to offer, so the page falls back to the usual prompt.
  */
-async function passkeyRequest(e: Electron.IpcMainInvokeEvent, req: { challenge?: unknown; rpId?: unknown; allow?: unknown; userVerification?: unknown }) {
+async function passkeyRequest(e: Electron.IpcMainInvokeEvent, req: { challenge?: unknown; rpId?: unknown; allow?: unknown; userVerification?: unknown }, activated: boolean) {
   if (!cfg.passkeys) return null;
+  // A click or key press on the page, or an MFA page asking straight after the app signed in with your password.
+  if (activated !== true && !tabs.claimAutoPasskey(e.sender)) return null;
   const env = tabs.envOfWebContents(e.sender);
   const origin = e.senderFrame?.origin ?? '';
   if (!env || !origin || e.senderFrame !== e.sender.mainFrame) return null;
@@ -1204,7 +1208,7 @@ async function passkeyRequest(e: Electron.IpcMainInvokeEvent, req: { challenge?:
 }
 
 function registerIpc() {
-  ipcMain.handle('passkey:get', (e, req) => passkeyRequest(e, req).catch((err) => { push(`Passkey: ${(err as Error).message}`); return null; }));
+  ipcMain.handle('passkey:get', (e, req, activated) => passkeyRequest(e, req, activated === true).catch((err) => { push(`Passkey: ${(err as Error).message}`); return null; }));
   handle('init', () => ({ envs: cfg.envs, schema: SCHEMA, defaults: DEFAULTS, shortcutNames: SHORTCUT_ACTIONS }));
   handle('show', (section: Section, envId?: string) => show(section, envId));
   handle('overlay', (on: boolean) => { state.overlay = on; layout(); });

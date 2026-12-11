@@ -12,7 +12,7 @@ A personal Windows app for ServiceNow development: your environments in tabs wit
 
 ## First run
 
-1. **Bitwarden CLI:** `winget install Bitwarden.CLI`. The app finds each instance's login the way the browser extension does, by the website saved on the item, so a login with the instance's address just works. If an item has no website, put its name in Options › Environments.
+1. **Bitwarden CLI:** `winget install Bitwarden.CLI`. The app finds each instance's login the way the browser extension does, by the website saved on the item, so a login with the instance's address just works. The password and the passkey can be in different items (say one shared password item, and a passkey item per instance). If an item has no website, put its name in Options › Environments.
 2. Open the app. Today shows a **Finish setting up** card until the basics are done. Each item links to the right Options page:
    - **Options › Environments:** instance addresses, colours, which is PROD, and (optionally) each one's Bitwarden item name
    - **Options › Browser › SN Utils folder:** a *copy* of the SN Utils extension folder. In Edge go to `edge://extensions`, turn on Developer mode, note SN Utils' ID, then copy `%LOCALAPPDATA%\Microsoft\Edge\User Data\Default\Extensions\<ID>\<version>` somewhere stable like `C:\Tools\sn-utils`.
@@ -125,7 +125,7 @@ A personal Windows app for ServiceNow development: your environments in tabs wit
 
 ## Developing
 
-- `npm test`: build, a syntax check of the page scripts, 22 unit tests, then **94 end-to-end checks** against `test/fake-sn.js` and `test/fake-bw.js`. It needs a display (`xvfb-run` on Linux). Set `SNDD_VERBOSE=1` for full results; screenshots are saved for each run.
+- `npm test`: build, a syntax check of the page scripts, 23 unit tests, then **95 end-to-end checks** against `test/fake-sn.js` and `test/fake-bw.js`. It needs a display (`xvfb-run` on Linux). Set `SNDD_VERBOSE=1` for full results; screenshots are saved for each run.
 - **Code layout:**
   - `src/main.ts`: windows, layout, IPC
   - `src/tabs.ts`: browser tabs

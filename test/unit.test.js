@@ -239,3 +239,10 @@ test('passkey: ids, which sites may ask, which passkey, and a signature the site
   assert.ok(nodeCrypto.verify('sha256', signed, publicKey, Buffer.from(a.signature, 'base64url')));
   assert.equal(a.userHandle, 'dXNlcg');
 });
+
+test('bitwarden: password from the shared item when the instance item only holds the passkey', () => {
+  const pkOnly = { id: 'p', name: 'tempdev100', login: { username: 'me', uris: [{ uri: 'https://tempdev100.service-now.com' }], fido2Credentials: [{ credentialId: 'x', rpId: 'tempdev100.service-now.com' }] } };
+  const shared = { id: 's', name: 'ServiceNow (all)', login: { username: 'me', password: 'pw', uris: [{ uri: 'https://actss.service-now.com' }] } };
+  assert.equal(pickLogin([pkOnly, shared], 'https://tempdev100.service-now.com').item.id, 's');
+  assert.match(pickLogin([pkOnly], 'https://tempdev100.service-now.com', 'ServiceNow TempDev').error, /has a passkey for tempdev100\.service-now\.com but no password, and no item called "ServiceNow TempDev" with one/);
+});

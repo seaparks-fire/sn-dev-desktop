@@ -8,6 +8,10 @@ const ITEMS = [
       rpId: '127.0.0.1', userHandle: 'c3RlcGhlbi1oYW5kbGU', userName: 'stephen', counter: '0', discoverable: 'true' }] } },
   { id: 'id-prod', name: 'SN PROD', login: { username: 'stephen', password: 'prodpass', totp: 'otpauth://x', uris: [{ uri: '/prod' }] } },
   { id: 'id-bad', name: 'SN BAD', login: { username: 'stephen', password: 'wrongpass', totp: null } },
+  // Like a real vault: each instance's passkey in its own item, the password in one shared item.
+  { id: 'id-pkonly', name: 'pkonly', login: { username: 'stephen', uris: [{ uri: '/pkx' }],
+    fido2Credentials: [{ credentialId: '0b9e7a51-3c2d-4f6e-8a1b-5c4d3e2f1a0b', keyAlgorithm: 'ECDSA', keyCurve: 'P-256', keyValue: 'MIGHAgEAMBMGByqGSM49AgEGCCqGSM49AwEHBG0wawIBAQQgsNo9rCzwi0M1TW8Y6FJ0V3CDshs8DQJcqZ9MV83ToH+hRANCAASG2pSGH/Ge6a2ucepfyjajusqTxP+UMMu+Dnkqvu4dNcUnmSAzxOsRUFifcRRSUhFFSrk73Xf2cew42qHxMStj', rpId: '127.0.0.1', userName: 'stephen', counter: '0' }] } },
+  { id: 'id-shared', name: 'SHARED', login: { username: 'stephen', password: 'devpass', uris: [{ uri: '/pk' }] } },
   { id: 'id-twin1', name: 'SN TWIN one', login: { username: 'a', password: '1' } },
   { id: 'id-twin2', name: 'SN TWIN two', login: { username: 'b', password: '2' } },
 ];

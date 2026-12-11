@@ -1,12 +1,10 @@
 // Preload for ServiceNow tabs: a narrow bridge so the page's passkey requests reach the app instead of Windows.
-// Only answered right after a real click or key press on the page (or the app's own auto-login), never by a script alone.
+// The app answers only after a real click or key press on the page, or right after its own password auto-login.
 // Self-contained: sandboxed preloads can only load 'electron'.
 import { contextBridge, ipcRenderer, webFrame } from 'electron';
 
-contextBridge.exposeInMainWorld('__snddPasskey', (req: unknown) => {
-  if (!navigator.userActivation?.isActive) return Promise.resolve(null); // no click, no passkey: the page gets the normal prompt
-  return ipcRenderer.invoke('passkey:get', req);
-});
+// Whether the request follows a real click or key press is read here, where page scripts can't change it.
+contextBridge.exposeInMainWorld('__snddPasskey', (req: unknown) => ipcRenderer.invoke('passkey:get', req, navigator.userActivation?.isActive === true));
 
 /**
  * Runs in the page before its own scripts. Swaps navigator.credentials.get for a version that asks the app first, and
