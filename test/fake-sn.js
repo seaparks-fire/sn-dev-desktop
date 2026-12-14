@@ -172,6 +172,11 @@ function start(cb) {
     if (url.pathname === '/test-no-codesearch') { log.noCodeSearchApi = true; return send(200, 'text/plain', 'ok'); }
     if (url.pathname === '/claude') return send(200, 'text/html', page('Claude', '<div contenteditable="true" id="composer" style="border:1px solid #999;min-height:80px;padding:8px"></div>'));
     if (url.pathname === '/claude-redirect') return send(302, 'text/plain', '', { location: url.searchParams.get('to') });
+    if (url.pathname === '/test-outlook-moved') { log.outlookMoved = url.searchParams.get('on') === '1'; return send(200, 'text/plain', 'ok'); }
+    if (url.pathname === '/calendar/view/day' && log.outlookMoved && req.headers.host.startsWith('127.0.0.1')) {
+      // Like outlook.office.com → outlook.cloud.microsoft: same calendar, new host.
+      return send(302, 'text/plain', '', { location: `http://localhost:${req.headers.host.split(':')[1]}/calendar/view/day` });
+    }
     if (url.pathname === '/calendar/view/day') {
       // Outlook-style accessibility labels, drawn a moment after load like the real thing.
       const t = (ms) => new Date(Date.now() + ms).toLocaleTimeString('en-AU', { hour: 'numeric', minute: '2-digit' });

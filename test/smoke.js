@@ -81,6 +81,7 @@ fakeSn.start((server, base, log) => {
       ok('unread email read from Outlook\'s inbox list', Array.isArray(r.inbox) && r.inbox[0] === 'Sam Analyst|RE: allowance form|10:42 am|true' && r.inbox[1].endsWith('|false'), r.inbox),
       ok('messages feed keeps Teams and email alerts', Array.isArray(r.feed) && r.feed.some((f) => f.startsWith('teams:')) && r.feed.some((f) => f.startsWith('outlook:')), r.feed),
       ok('meeting pauses the timer and offers resume', r.meetingPausesTimer && r.meetingPausesTimer.paused && r.meetingPausesTimer.offered && r.meetingPausesTimer.cleared, r.meetingPausesTimer),
+      ok('meetings still read when Outlook moves to a new address', r.calendarMoved && r.calendarMoved.source === 'outlook' && r.calendarMoved.count > 0, r.calendarMoved),
       ok('published .ics calendar with a recurring meeting', r.ics && r.ics.source === 'ics' && r.ics.titles.includes('Daily standup'), r.ics),
       ok('mute suppresses alerts; unmute restores', r.mute && r.mute.suppressed && r.mute.afterUnmute, r.mute),
       ok('focus session: timer on job, alerts silenced, ends cleanly', r.focusSession && r.focusSession.started && r.focusSession.job === 'SCTASK0104821' && r.focusSession.silenced && r.focusSession.ended, r.focusSession),

@@ -327,6 +327,12 @@ export async function run(ctx: any) {
     await ctx.refreshCalendar();
     return { source: ctx.state.calendar.source, titles: ctx.state.meetings.map((m: any) => `${m.title}${m.allDay ? ' (all day)' : ''}`), status: ctx.state.calendar.status };
   });
+  await step('calendarMoved', async () => {
+    await fetch(`${base}/test-outlook-moved?on=1`);
+    await ctx.refreshCalendar();
+    await fetch(`${base}/test-outlook-moved?on=0`);
+    return { source: ctx.state.calendar.source, count: ctx.state.meetings.length, status: ctx.state.calendar.status };
+  });
   await step('meetingReminder', async () => {
     ctx.meetingTick();
     return ctx.smoke.notifications.filter((n: any) => n.kind === 'meetings').map((n: any) => n.title.split(' at ')[0]);

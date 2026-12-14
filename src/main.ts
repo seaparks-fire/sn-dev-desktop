@@ -403,8 +403,9 @@ async function refreshCalendar() {
         labels = await calView.webContents.executeJavaScript(READ_CALENDAR).catch(() => []);
         if (!labels.length) await new Promise((r) => setTimeout(r, 500));
       }
+      // Outlook may move to a new address (outlook.cloud.microsoft); only a sign-in page means signed out.
       const host = new URL(calView.webContents.getURL() || url).host;
-      if (host !== new URL(url).host) {
+      if (/(^|\.)(login\.microsoftonline\.com|login\.live\.com|login\.microsoft\.com)$/.test(host) || (!labels.length && !/outlook|cloud\.microsoft|office/.test(host))) {
         state.calendar = { source: null, status: 'Sign in to Outlook in the side panel, then meetings will appear here.', updated: null };
       } else {
         state.meetings = meetingsFromLabels(labels, today);
