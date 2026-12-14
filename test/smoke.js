@@ -52,7 +52,7 @@ fakeSn.start((server, base, log) => {
     const checks = [
       ok('wrong master password rejected', /Invalid master password/.test(r.wrongPassword), r.wrongPassword),
       ok('unlock: type the master password, press Enter', r.unlock && r.unlock.unlockedByEnter && r.unlock.dialogClosed, r.unlock),
-      ok('sync: 2 jobs, no error', r.sync && !r.sync.error && r.sync.jobs.length === 2, r.sync),
+      ok('sync: tasks, incidents and requested items assigned to you, no error', r.sync && !r.sync.error && r.sync.jobs.length === 3 && r.sync.jobs[2].number === 'RITM6253911', r.sync),
       ok('sync: variables, notes, attachments matched to the right job', r.sync && r.sync.jobs[0].vars === 2 && r.sync.jobs[0].notes === 1 && r.sync.jobs[0].atts[0] === 'requirements_v3.docx' && r.sync.jobs[1].notes === 1 && r.sync.jobs[1].atts.length === 0, r.sync),
       ok('sync details batched (1 journal query per sync)', journalCalls <= 2, `${journalCalls} journal queries over 2 syncs`),
       ok('sync uses PROD creds only', log.api.filter((a) => ['sc_task', 'incident'].includes(a.table) && a.query.includes('assigned_to')).every((a) => a.user === 'stephen:prodpass')),

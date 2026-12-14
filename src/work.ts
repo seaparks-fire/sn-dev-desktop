@@ -3,7 +3,7 @@ import { SnClient, dv, rv } from './servicenow';
 
 export interface Job {
   sysId: string;
-  table: 'sc_task' | 'incident';
+  table: 'sc_task' | 'incident' | 'sc_req_item';
   number: string;
   shortDescription: string;
   description: string;
@@ -22,7 +22,7 @@ export interface Job {
 const MINE = 'active=true^assigned_to=javascript:gs.getUserID()';
 
 export async function fetchJobs(sn: SnClient, previous: Job[], notesPerJob = 10): Promise<Job[]> {
-  const [tasks, incs] = await Promise.all([
+  const [tasks, incs, ritms] = await Promise.all([
     sn.table('sc_task', MINE + '^ORDERBYpriority', [
       'sys_id', 'number', 'short_description', 'description', 'state', 'priority', 'due_date', 'sys_updated_on', 'sys_updated_by',
       'request_item', 'request_item.number', 'request_item.cat_item', 'request_item.requested_for', 'opened_by',
@@ -30,6 +30,11 @@ export async function fetchJobs(sn: SnClient, previous: Job[], notesPerJob = 10)
     sn.table('incident', MINE + '^ORDERBYpriority', [
       'sys_id', 'number', 'short_description', 'description', 'state', 'priority', 'due_date', 'sys_updated_on', 'sys_updated_by',
       'caller_id', 'category', 'cmdb_ci', 'impact', 'urgency',
+    ]),
+    // Requested items assigned straight to you (some teams work RITMs without catalog tasks).
+    sn.table('sc_req_item', MINE + '^ORDERBYpriority', [
+      'sys_id', 'number', 'short_description', 'description', 'state', 'priority', 'due_date', 'sys_updated_on', 'sys_updated_by',
+      'cat_item', 'request', 'request.number', 'requested_for', 'opened_by',
     ]),
   ]);
 
@@ -57,12 +62,20 @@ export async function fetchJobs(sn: SnClient, previous: Job[], notesPerJob = 10)
     jobs.push(base);
   }
 
+  for (const r of ritms) {
+    const base = baseJob(r, 'sc_req_item');
+    base.parent = [dv(r, 'request.number'), dv(r, 'cat_item')].filter(Boolean).join(' · ');
+    base.people = [dv(r, 'requested_for'), dv(r, 'opened_by')].filter(Boolean);
+    ritmOf.set(base.sysId, base.sysId); // its own variables
+    jobs.push(base);
+  }
+
   // Unchanged since last sync: reuse details. Changed: fetch details for all of them in one go.
   const changed: Job[] = [];
   for (const j of jobs) {
     const prev = prevById.get(j.sysId);
     if (prev && prev.updatedOn === j.updatedOn) {
-      if (j.table === 'sc_task') j.vars = prev.vars;
+      if (j.table !== 'incident') j.vars = prev.vars;
       j.notes = prev.notes;
       j.attachments = prev.attachments;
     } else changed.push(j);
@@ -130,9 +143,10 @@ const QUEUE = 'active=true^assigned_toISEMPTY^assignment_group=javascript:getMyG
 /** Unassigned tickets in my groups. Light: no variables or notes. */
 export async function fetchQueue(sn: SnClient): Promise<Job[]> {
   const fields = ['sys_id', 'number', 'short_description', 'description', 'state', 'priority', 'due_date', 'sys_updated_on', 'sys_updated_by', 'assignment_group'];
-  const [tasks, incs] = await Promise.all([sn.table('sc_task', QUEUE, fields, 50), sn.table('incident', QUEUE, fields, 50)]);
+  const [tasks, incs, ritms] = await Promise.all([sn.table('sc_task', QUEUE, fields, 50), sn.table('incident', QUEUE, fields, 50), sn.table('sc_req_item', QUEUE, fields, 50)]);
   return [
     ...tasks.map((r) => ({ ...baseJob(r, 'sc_task'), parent: 'Queue: ' + dv(r, 'assignment_group') })),
     ...incs.map((r) => ({ ...baseJob(r, 'incident'), parent: 'Queue: ' + dv(r, 'assignment_group') })),
+    ...ritms.map((r) => ({ ...baseJob(r, 'sc_req_item'), parent: 'Queue: ' + dv(r, 'assignment_group') })),
   ];
 }

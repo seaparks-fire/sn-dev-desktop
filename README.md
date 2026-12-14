@@ -47,7 +47,7 @@ A personal Windows app for ServiceNow development: your environments in tabs wit
 - **Wrap up:** at your finishing time on a day you logged time, one nudge to stop the timer and grab the day's summary.
 - **Undo:** deleting a to-do, snippet, saved request or release checklist shows an Undo button for 10 seconds.
 
-**My work:** your `sc_task` and incidents from PROD, read-only.
+**My work:** your requested items (RITMs), `sc_task` and incidents from PROD, read-only.
 - Each job shows its catalog variables, notes and attachments, plus your private notes
 - The **group queue**
 - Claude buttons: **Analyse**, **Draft test steps**, **Draft update**

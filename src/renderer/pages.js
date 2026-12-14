@@ -308,7 +308,7 @@ PAGES.work = function () {
   const jobs = f === 'queue' ? S.queue : S.jobs.filter((j) => f === 'all' || j.table === f);
   if (!jobs.some((j) => j.sysId === UI.selectedJob)) UI.selectedJob = jobs[0] && jobs[0].sysId;
   const job = jobs.find((j) => j.sysId === UI.selectedJob);
-  const filters = [['all', `All (${S.jobs.length})`], ['sc_task', 'Catalog tasks'], ['incident', 'Incidents']];
+  const filters = [['all', `All (${S.jobs.length})`], ['sc_req_item', 'Requested items'], ['sc_task', 'Catalog tasks'], ['incident', 'Incidents']];
   if (S.cfg.showGroupQueue) filters.push(['queue', `Group queue (${S.queue.length})`]);
 
   const toolbar = h('div', { class: 'toolbar' },
@@ -351,7 +351,7 @@ function jobDetail(j) {
   } });
   ta.value = (S.store.notes[j.sysId] || {}).text || '';
   return h('div', { class: 'card' },
-    h('div', {}, h('code', { class: 'num' }, j.number), ' ', h('span', { class: 'pill' }, j.table === 'sc_task' ? 'Catalog task' : 'Incident'), ' ', h('span', { class: prioClass(j.priority) }, j.priority), ' ', h('span', { class: 'muted' }, j.state)),
+    h('div', {}, h('code', { class: 'num' }, j.number), ' ', h('span', { class: 'pill' }, ({ sc_task: 'Catalog task', sc_req_item: 'Requested item', incident: 'Incident' })[j.table]), ' ', h('span', { class: prioClass(j.priority) }, j.priority), ' ', h('span', { class: 'muted' }, j.state)),
     h('h2', {}, j.shortDescription),
     j.parent ? h('div', { class: 'muted' }, j.parent) : null,
     h('div', { class: 'toolbar', style: 'margin:0' },
@@ -362,7 +362,7 @@ function jobDetail(j) {
       S.focusSession ? null : h('button', { 'aria-haspopup': 'menu', onclick: () => api.call('job:menu', 'focus', j.sysId), title: 'Start the timer and silence alerts' }, 'Focus ▾'),
       h('button', { class: 'claude', 'aria-haspopup': 'menu', onclick: () => api.call('job:menu', 'claude', j.sysId), title: 'Analyse, draft test steps or draft an update' }, 'Claude ▾')),
     j.description ? h('div', { class: 'note' }, j.description) : null,
-    h('div', { class: 'section-label' }, j.table === 'sc_task' ? 'Requirements (catalog variables)' : 'Details'),
+    h('div', { class: 'section-label' }, j.table !== 'incident' ? 'Requirements (catalog variables)' : 'Details'),
     j.vars.length ? h('dl', { class: 'kv' }, ...j.vars.flatMap((v) => [h('dt', {}, v.label), h('dd', {}, v.value)])) : h('div', { class: 'muted' }, 'None'),
     h('div', { class: 'section-label' }, 'Latest notes'),
     j.notes.length ? j.notes.slice(0, 5).map((n) => h('div', { class: 'note' }, h('div', { class: 'muted' }, `${n.by} · ${n.on} · ${n.type === 'work_notes' ? 'work note' : 'comment'}`), n.text)) : h('div', { class: 'muted' }, 'None'),

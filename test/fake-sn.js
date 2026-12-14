@@ -22,6 +22,11 @@ const INCIDENT = () => ({
   sys_updated_on: v('2026-12-10 08:00:00'), sys_updated_by: v('servicedesk'), caller_id: v('u3', 'Pat Caller'),
   category: v('software', 'Software'), cmdb_ci: v('ci1', 'Service Portal'), impact: v('2', '2 - Medium'), urgency: v('2', '2 - Medium'),
 });
+const RITM = {
+  sys_id: v('r9'), number: v('RITM6253911'), short_description: v('OneGov Website Request - Existing item/s: approvals page'), description: v(''),
+  state: v('2', 'Work in Progress'), priority: v('3', '3 - Moderate'), due_date: v(''), sys_updated_on: v('2026-12-10 06:00:00'), sys_updated_by: v('x'),
+  cat_item: v('c9', 'OneGov Website Request'), request: v('q9', 'REQ0099001'), 'request.number': v('REQ0099001'), requested_for: v('u5', 'Alex Requester'), opened_by: v('u5', 'Alex Requester'),
+};
 const QUEUE = [{
   sys_id: v('q1'), number: v('SCTASK0200001'), short_description: v('Unassigned: update footer links'), description: v(''),
   state: v('1', 'Open'), priority: v('4', '4 - Low'), due_date: v(''), sys_updated_on: v('2026-12-10 07:00:00'), sys_updated_by: v('x'),
@@ -33,6 +38,7 @@ function table(name, q, auth, log) {
   const x = (nm, type, target, set, by, at) => ({ name: v(nm), type: v(type), target_name: v(target), action: v('INSERT_OR_UPDATE'), update_set: v(set, set), sys_updated_by: v(by), sys_updated_on: v(at) });
   switch (name) {
     case 'sc_task': return q.includes('assigned_toISEMPTY') ? QUEUE : [TASK];
+    case 'sc_req_item': return q.includes('assigned_toISEMPTY') ? [] : [RITM];
     case 'incident':
       if (q.startsWith('number=')) return [{ sys_id: v('i1') }];
       return q.includes('assigned_toISEMPTY') || log.dropIncident ? [] : [INCIDENT()];
