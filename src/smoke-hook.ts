@@ -634,7 +634,20 @@ export async function run(ctx: any) {
     const loginDoTries = await (await fetch(`${base}/test-sso?mode=off`)).text().then(() => null);
     ctx.tabs.close(t2.id);
     ctx.tabs.autofillPaused.delete('DEV');
-    return { arrived, seen, toIdp, paused, loginDoTries };
+
+    // Same, with a passkey MFA step after the password: the page must wait until MFA is done.
+    await session.fromPartition('persist:env-dev').clearStorageData({ storages: ['cookies'] });
+    await fetch(`${base}/test-sso?mode=on`);
+    await fetch(`${base}/test-mfa?on=1`);
+    const t3 = await ctx.tabs.newTab('DEV', wantedUrl);
+    const seenMfa: string[] = [];
+    t3.view.webContents.on('did-navigate', (_e: unknown, u: string) => seenMfa.push(u.replace(base, '')));
+    const arrivedMfa = !!(await until(() => t3.view.webContents.getURL() === wantedUrl && seenMfa.some((u) => /mfa|multifactor/.test(u)), 15000));
+    await fetch(`${base}/test-mfa?on=0`);
+    await fetch(`${base}/test-sso?mode=off`);
+    ctx.tabs.close(t3.id);
+    ctx.tabs.autofillPaused.delete('DEV');
+    return { arrived, seen, toIdp, paused, loginDoTries, arrivedMfa, seenMfa };
   });
   // Vault item names rarely match: fall back to the login saved for the instance's address, and say what was tried.
   await step('bwLookup', async () => {

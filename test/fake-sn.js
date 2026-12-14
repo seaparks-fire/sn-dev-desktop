@@ -208,7 +208,8 @@ function start(cb) {
     }
     const [, env, rest] = url.pathname.match(/^\/(\w+)(\/.*)?$/) || [];
     if (!env) return send(404, 'text/plain', 'not found');
-    if (log.ssoMode && env === 'dev' && !/sso_dev=1/.test(req.headers.cookie || '') && (rest !== '/login.do' || log.ssoMode === 'strict') && rest !== '/login-submit') {
+    if (log.ssoMode && env === 'dev' && !/sso_dev=1/.test(req.headers.cookie || '') && (rest !== '/login.do' || log.ssoMode === 'strict') && rest !== '/login-submit'
+      && !(/sso_pre=1/.test(req.headers.cookie || '') && /^\/(mfa|passkey)/.test(rest || ''))) {
       if (rest === '/login.do') log.strictLoginDo = (log.strictLoginDo || 0) + 1;
       return send(302, 'text/plain', '', { location: `http://localhost:${server.address().port}/idp/saml2?SAMLRequest=abc123` });
     }
@@ -273,7 +274,8 @@ function start(cb) {
         if (a.userHandle !== 'c3RlcGhlbi1oYW5kbGU') errors.push('userHandle');
         if (!a.isCred) errors.push('not a PublicKeyCredential');
         log.passkeyLogins = (log.passkeyLogins || 0) + (errors.length ? 0 : 1);
-        send(200, 'application/json', JSON.stringify(errors.length ? { ok: false, error: errors.join(', ') } : { ok: true }));
+        // MFA done: now fully signed in (when single sign-on is being faked).
+        send(200, 'application/json', JSON.stringify(errors.length ? { ok: false, error: errors.join(', ') } : { ok: true }), !errors.length && log.ssoMode ? { 'set-cookie': 'sso_dev=1; Path=/' } : {});
       });
       return;
     }
@@ -291,6 +293,8 @@ function start(cb) {
         const p = new URLSearchParams(body);
         log.logins.push({ env, user: p.get('user_name'), password: p.get('user_password'), at: Date.now() });
         const ok = p.get('sys_action') === 'sysverb_login' && USERS[`${p.get('user_name')}:${p.get('user_password')}`];
+        // Password right but MFA still to do: only the MFA pages are open to you.
+        if (ok && log.ssoMode && log.mfaMode && env === 'dev') return send(302, 'text/plain', '', { location: `/${env}/mfa-passkey`, 'set-cookie': 'sso_pre=1; Path=/' });
         if (ok && log.ssoMode && env === 'dev') return send(302, 'text/plain', '', { location: `/${env}/navpage.do`, 'set-cookie': 'sso_dev=1; Path=/' });
         if (ok && log.mfaMode && env === 'dev') return send(302, 'text/plain', '', { location: log.mfaMode === 'email' ? `/${env}/mfa-code` : `/${env}/mfa-passkey` });
         send(302, 'text/plain', '', { location: ok ? `/${env}/home` : `/${env}/login.do` });

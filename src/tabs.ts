@@ -71,6 +71,8 @@ const LOGIN_PATH = /login|multifactor|mfa|auth|verify/i;
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
 const isLoginPage = (url: string) => /\/(login\.do|login_redirect\.do|login_with_sso\.do|logout\.do|login-submit)\b/i.test(url);
+// Any step of signing in (MFA included): not somewhere to remember, and not a sign that you're signed in yet.
+const signingIn = (url: string) => { try { return isLoginPage(url) || LOGIN_PATH.test(new URL(url).pathname) || /session_timeout/i.test(url); } catch { return false; } };
 
 export class EnvTabs {
   tabs: Tab[] = [];
@@ -490,7 +492,8 @@ export class EnvTabs {
     wc.on('will-redirect', (e) => { if (e.isMainFrame) lock(e, e.url); });
     // Remember what the tab was opening, so it can go there once you're signed in.
     wc.on('did-start-navigation', (e) => {
-      if (e.isMainFrame && !e.isSameDocument && this.allowedHost(env, e.url) && !isLoginPage(e.url) && !/^\/?$/.test(new URL(e.url).pathname)) this.wanted.set(tab.id, e.url);
+      // Mid sign-in (after a detour to login.do), keep the page you first asked for, not the redirects along the way.
+      if (e.isMainFrame && !e.isSameDocument && !(this.ssoBounce.has(tab.id) && this.wanted.has(tab.id)) && this.allowedHost(env, e.url) && !signingIn(e.url) && !/^\/?$/.test(new URL(e.url).pathname)) this.wanted.set(tab.id, e.url);
     });
     // Popups (reference lookups) keep their opener but get the same rules: no other sites, no further popups.
     wc.on('did-create-window', (child) => {
@@ -516,7 +519,7 @@ export class EnvTabs {
       tab.url = url;
       // Signed in after a detour to login.do: carry on to the page you were opening.
       const wanted = this.wanted.get(tab.id);
-      if (wanted && this.ssoBounce.has(tab.id) && this.loginAttempt.has(tab.id) && this.allowedHost(env, url) && !isLoginPage(url)) {
+      if (wanted && this.ssoBounce.has(tab.id) && this.loginAttempt.has(tab.id) && this.allowedHost(env, url) && !signingIn(url)) {
         this.wanted.delete(tab.id);
         this.ssoBounce.delete(tab.id);
         if (url !== wanted) void wc.loadURL(wanted).catch(() => undefined);
