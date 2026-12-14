@@ -267,7 +267,11 @@ function start(cb) {
       return;
     }
     if (rest === '/login.do') {
-      return send(200, 'text/html', page(`${env} login`, `<form method="post" action="/${env}/login-submit"><input id="user_name" name="user_name"><input id="user_password" name="user_password" type="password"><button id="sysverb_login" type="submit">Log in</button></form>`));
+      // Like the newer ServiceNow login page: no sysverb_login button, and the form's own submit handler adds a field the
+      // server needs, so a bare form.submit() comes back to login.do. DEV keeps the classic button.
+      if (env === 'dev') return send(200, 'text/html', page(`${env} login`, `<form method="post" action="/${env}/login-submit"><input type="hidden" name="sys_action" value="sysverb_login"><input id="user_name" name="user_name"><input id="user_password" name="user_password" type="password"><button id="sysverb_login" type="submit">Log in</button></form>`));
+      return send(200, 'text/html', page(`${env} login`, `<form id="lf" method="post" action="/${env}/login-submit"><input type="hidden" name="sys_action" id="sa"><input id="user_name" name="user_name"><input id="user_password" name="user_password" type="password"><button type="submit" class="now-button">Log in</button></form>`,
+        `document.getElementById('lf').addEventListener('submit', () => { document.getElementById('sa').value = 'sysverb_login'; });`));
     }
     if (rest === '/login-submit' && req.method === 'POST') {
       let body = '';
@@ -275,7 +279,7 @@ function start(cb) {
       req.on('end', () => {
         const p = new URLSearchParams(body);
         log.logins.push({ env, user: p.get('user_name'), password: p.get('user_password'), at: Date.now() });
-        const ok = USERS[`${p.get('user_name')}:${p.get('user_password')}`];
+        const ok = p.get('sys_action') === 'sysverb_login' && USERS[`${p.get('user_name')}:${p.get('user_password')}`];
         if (ok && log.ssoMode && env === 'dev') return send(302, 'text/plain', '', { location: `/${env}/navpage.do`, 'set-cookie': 'sso_dev=1; Path=/' });
         if (ok && log.mfaMode && env === 'dev') return send(302, 'text/plain', '', { location: log.mfaMode === 'email' ? `/${env}/mfa-code` : `/${env}/mfa-passkey` });
         send(302, 'text/plain', '', { location: ok ? `/${env}/home` : `/${env}/login.do` });

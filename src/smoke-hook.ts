@@ -696,6 +696,15 @@ export async function run(ctx: any) {
     ctx.tabs.close(t.id);
     return { ok, err, seen };
   });
+  // The newer ServiceNow login page (no sysverb_login button; its submit handler adds a field): auto-login must still work.
+  await step('newLoginPage', async () => {
+    ctx.tabs.autofillPaused.delete('PROD');
+    const t = await ctx.tabs.newTab('PROD', `${base}/prod/login.do`);
+    const ok = !!(await until(() => t.view.webContents.getURL().endsWith('/prod/home'), 10000));
+    const at = t.view.webContents.getURL().replace(base, '');
+    ctx.tabs.close(t.id);
+    return { ok, at };
+  });
   await step('palette', async () => {
     await call('show', 'today');
     return ui(`paletteItems('INC0231455').map((i) => i.label).slice(0, 4)`);

@@ -8,8 +8,16 @@ export function loginScript(username: string, password: string): string {
     const set = (el, v) => { el.value = v; el.dispatchEvent(new Event('input', { bubbles: true })); el.dispatchEvent(new Event('change', { bubbles: true })); };
     set(u, ${JSON.stringify(username)});
     set(p, ${JSON.stringify(password)});
-    const btn = document.getElementById('sysverb_login');
-    if (btn) btn.click(); else (u.form && u.form.submit());
+    // Press the login button the way a person would, so ServiceNow's own submit handling runs. form.submit() skips it,
+    // and the newer login page has no sysverb_login button, so that used to send the form without logging in.
+    const form = p.form || u.form;
+    const visible = (b) => b && b.offsetParent !== null && !b.disabled;
+    const btn = [document.getElementById('sysverb_login'), ...(form ? form.querySelectorAll('button, input[type=submit]') : [])]
+      .find((b) => visible(b) && (b.id === 'sysverb_login' || b.type === 'submit' || /^\s*(log ?in|sign ?in)\s*$/i.test(b.innerText || b.value || '')));
+    if (btn) btn.click();
+    else if (form && form.requestSubmit) form.requestSubmit();
+    else if (form) form.submit();
+    else return false;
     return true;
   })()`;
 }
