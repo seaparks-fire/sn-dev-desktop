@@ -35,11 +35,11 @@ const MODE_INTRO: Record<PromptMode, string> = {
 export function buildPrompt(job: Job, mode: PromptMode = 'analyse', o: RedactOptions & { attachments: boolean } = { ...ALL, attachments: true }): string {
   const people = [...job.people, ...job.notes.map((n) => n.by)];
   const parts = [
-    `${job.number} (${job.table === 'sc_task' ? 'catalog task' : 'incident'}) · ${job.state} · ${job.priority}`,
+    `${job.number} (${({ sc_task: 'catalog task', sc_req_item: 'requested item', incident: 'incident' })[job.table]}) · ${job.state} · ${job.priority}`,
     `Short description: ${job.shortDescription}`,
     job.description && `Description:\n${job.description}`,
     job.parent && `Context: ${job.parent}`,
-    job.vars.length && (job.table === 'sc_task' ? 'Catalog variables:\n' : 'Details:\n') + job.vars.map((v) => `- ${v.label}: ${v.value}`).join('\n'),
+    job.vars.length && (job.table !== 'incident' ? 'Catalog variables:\n' : 'Details:\n') + job.vars.map((v) => `- ${v.label}: ${v.value}`).join('\n'),
     job.notes.length && 'Recent notes (newest first):\n' + job.notes.map((n) => `- [${n.type === 'work_notes' ? 'work note' : 'comment'}] ${n.text}`).join('\n'),
     o.attachments && job.attachments.length && `Attachments (not included): ${job.attachments.join(', ')}`,
   ].filter(Boolean) as string[];
