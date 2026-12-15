@@ -10,6 +10,10 @@ import { loginScript, PROD_GUARD } from './inject';
 import { rpIdAllowed } from './passkey';
 import { newId } from './store';
 import { GROUP_COLORS } from './address';
+import type { ElectronChromeExtensions } from 'electron-chrome-extensions';
+
+// Tabs SN Utils opens itself (Manage, Pro sign-in) may also visit SN Utils' site and the sign-in providers it can use.
+const EXT_TAB_HOSTS = /^((www|api|app)\.)?snutils\.com$|^accounts\.google\.com$|^github\.com$|^login\.(microsoftonline|live)\.com$|^appleid\.apple\.com$/i;
 
 export interface Tab {
   id: string;
@@ -39,6 +43,8 @@ interface Deps {
   onHistory: (h: HistoryItem) => void;
   onSessionChange: () => void;
   bookmark: (envId: string, url: string, title: string) => void;
+  /** Show this env's browser (an extension opened or picked one of its tabs). */
+  reveal: (envId: string) => Promise<void>;
   openInEnv: (envId: string, url: string) => void;
   matchShortcut: (input: Electron.Input) => string | null;
   onMouseDown: (wc: Electron.WebContents) => void;
@@ -89,6 +95,12 @@ export class EnvTabs {
   private ssoBounce = new Map<string, number>(); // tab id -> when we last turned a single sign-on redirect into login.do
   private wanted = new Map<string, string>(); // tab id -> the page it was opening when it was sent to sign in
   private sessionsReady = new Set<string>();
+  /** Chrome tab/window APIs for SN Utils, per env session (Electron only has the basics). */
+  private exts = new Map<string, ElectronChromeExtensions>();
+  /** SN Utils' extension id per env, for its own chrome-extension:// pages. */
+  extIds = new Map<string, string>();
+  /** Tabs opened by SN Utils (or from its pages). */
+  private extTabs = new Set<string>();
 
   constructor(private d: Deps) {}
 
@@ -114,10 +126,12 @@ export class EnvTabs {
     return t ? this.env(t.env) : undefined;
   }
 
-  allowedHost(env: Env, url: string): boolean {
+  allowedHost(env: Env, url: string, tab?: Tab): boolean {
     try {
       const u = new URL(url);
       if (u.protocol === 'about:' || u.protocol === 'data:' || u.protocol === 'blob:') return true;
+      if (u.protocol === 'chrome-extension:') return !!u.host && u.host === this.extIds.get(env.id);
+      if (tab && this.extTabs.has(tab.id) && u.protocol === 'https:' && EXT_TAB_HOSTS.test(u.host)) return true;
       return u.host === new URL(env.url).host || (env.allowHosts ?? []).includes(u.host);
     } catch {
       return false;
@@ -174,7 +188,7 @@ export class EnvTabs {
     return this.newTab(envId);
   }
 
-  async newTab(envId: string, url?: string, opts: { after?: string; background?: boolean; groupId?: string } = {}): Promise<Tab> {
+  async newTab(envId: string, url?: string, opts: { after?: string; background?: boolean; groupId?: string; ext?: boolean } = {}): Promise<Tab> {
     const env = this.env(envId);
     const zoom = Math.log(this.d.cfg.defaultZoom / 100) / Math.log(1.2); // Chromium zoom levels are powers of 1.2
     const tab: Tab = { id: newId(), env: env.id, view: null, title: env.id, url: url ?? env.url, lastUsed: Date.now(), zoom: Math.round(zoom * 100) / 100, loading: true, groupId: opts.groupId };
@@ -183,6 +197,7 @@ export class EnvTabs {
       tab.groupId ??= this.tabs[i].groupId;
       this.tabs.splice(i + 1, 0, tab);
     } else this.tabs.push(tab);
+    if (opts.ext) this.extTabs.add(tab.id);
     if (!opts.background || !this.active.get(env.id)) this.active.set(env.id, tab.id);
     if (!opts.background) await this.load(tab);
     this.d.onSessionChange();
@@ -195,6 +210,7 @@ export class EnvTabs {
     this.active.set(t.env, t.id);
     t.lastUsed = Date.now();
     await this.load(t);
+    if (t.view) this.exts.get(t.env)?.selectTab(t.view.webContents);
     this.d.onSessionChange();
   }
 
@@ -224,6 +240,7 @@ export class EnvTabs {
     this.closed.push(this.save(t));
     this.closed = this.closed.slice(-25);
     this.destroyView(t);
+    this.extTabs.delete(t.id);
     this.tabs = this.tabs.filter((x) => x !== t);
     if (this.active.get(t.env) === t.id) {
       const rest = this.forEnv(t.env);
@@ -449,13 +466,73 @@ export class EnvTabs {
     else if (!fs.existsSync(path.join(cfg.snUtilsPath, 'manifest.json'))) status = `SN Utils: no manifest.json in ${cfg.snUtilsPath}`;
     else {
       try {
+        // Before loading SN Utils, so its background script gets chrome.tabs.create and friends.
+        if (!this.exts.has(env.id)) this.exts.set(env.id, this.chromeApis(env, ses));
         const ext = await ses.extensions.loadExtension(cfg.snUtilsPath, { allowFileAccess: false });
+        this.extIds.set(env.id, ext.id);
         status = `SN Utils ${ext.version} loaded`;
       } catch (e) {
         status = `SN Utils failed: ${(e as Error).message}`;
       }
     }
     this.extStatus.set(env.id, status);
+  }
+
+  private byWc(wc: Electron.WebContents) {
+    return this.tabs.find((t) => t.view?.webContents === wc);
+  }
+
+  /** How SN Utils' tab and window requests map onto this app's tabs. */
+  private chromeApis(env: Env, ses: Electron.Session) {
+    const open = async (url: string | undefined, active: boolean) => {
+      const t = await this.newTab(env.id, url, { after: this.active.get(env.id), background: true, ext: true });
+      if (active) { await this.select(t.id); await this.d.reveal(env.id); } else await this.load(t);
+      this.d.push();
+      return t;
+    };
+    // Loaded here, not at the top: it needs Electron running (the unit tests load this file in plain Node).
+    const { ElectronChromeExtensions: Exts } = require('electron-chrome-extensions') as typeof import('electron-chrome-extensions');
+    return new Exts({
+      session: ses,
+      createTab: async (details) => {
+        const t = await open(typeof details.url === 'string' ? details.url : undefined, details.active !== false);
+        return [t.view!.webContents, this.d.win];
+      },
+      selectTab: (wc) => {
+        const t = this.byWc(wc);
+        if (t) void this.select(t.id).then(() => this.d.reveal(t.env));
+      },
+      // Also called when a page is destroyed, e.g. an idle tab unloaded to save memory: only close on a real request.
+      removeTab: (wc) => {
+        if (wc.isDestroyed()) return;
+        const t = this.byWc(wc);
+        if (t) { this.close(t.id); this.d.push(); }
+      },
+      // No real windows here: each URL becomes a tab.
+      createWindow: async (details) => {
+        const urls = details.url === undefined ? [undefined] : Array.isArray(details.url) ? details.url : [details.url];
+        for (const [i, u] of urls.entries()) await open(u, i === 0 && details.focused !== false);
+        return this.d.win;
+      },
+    });
+  }
+
+  /** Opens one of SN Utils' own pages (e.g. manage.html) in this env. */
+  async openExtPage(envId: string, page: string) {
+    const id = this.extIds.get(envId);
+    if (!id) return false;
+    await this.newTab(envId, `chrome-extension://${id}/${page.replace(/^\/+/, '')}`, { ext: true });
+    return true;
+  }
+
+  /** Shows SN Utils' popup for the env's current tab, below the given point of the window. */
+  async extPopup(envId: string, anchor: { x: number; y: number; width: number; height: number }) {
+    const exts = this.exts.get(envId);
+    const id = this.extIds.get(envId);
+    const wc = this.activeWc(envId);
+    if (!exts || !id || !wc) return false;
+    (exts as any).api.browserAction.activateClick({ extensionId: id, tabId: wc.id, anchorRect: anchor, alignment: 'bottom left' });
+    return true;
   }
 
   private async load(tab: Tab) {
@@ -465,11 +542,12 @@ export class EnvTabs {
     const view = new WebContentsView({ webPreferences: { partition: partitionFor(env), spellcheck: this.d.cfg.spellcheck, preload: path.join(__dirname, 'env-preload.js') } });
     const wc = view.webContents;
     this.d.guardFocus(wc);
+    this.exts.get(env.id)?.addTab(wc, this.d.win);
     tab.view = view;
     tab.loading = true;
 
     wc.setWindowOpenHandler(({ url, disposition }) => {
-      if (!this.allowedHost(env, url)) {
+      if (!this.allowedHost(env, url, tab)) {
         this.d.openExternal(url);
         return { action: 'deny' };
       }
@@ -477,13 +555,13 @@ export class EnvTabs {
       if (disposition === 'new-window') {
         return { action: 'allow', overrideBrowserWindowOptions: { width: 1000, height: 720, autoHideMenuBar: true } };
       }
-      void this.newTab(env.id, url, { after: tab.id, background: disposition === 'background-tab' }).then(() => this.d.push());
+      void this.newTab(env.id, url, { after: tab.id, background: disposition === 'background-tab', ext: this.extTabs.has(tab.id) }).then(() => this.d.push());
       return { action: 'deny' };
     });
     // Keep each tab on its own instance: other sites open in your normal browser.
     // A hand-off to single sign-on comes back to the instance's own login.do instead, where auto-login works.
     const lock = (e: Electron.Event, url: string, popup = false) => {
-      if (this.allowedHost(env, url)) return;
+      if (this.allowedHost(env, url, tab)) return;
       e.preventDefault();
       if (!popup && looksLikeSso(url)) this.toLocalLogin(tab, env);
       else this.d.openExternal(url);
@@ -498,7 +576,7 @@ export class EnvTabs {
     // Popups (reference lookups) keep their opener but get the same rules: no other sites, no further popups.
     wc.on('did-create-window', (child) => {
       child.webContents.on('will-navigate', (e) => lock(e, e.url, true));
-      child.webContents.setWindowOpenHandler(({ url }) => { if (!this.allowedHost(env, url)) this.d.openExternal(url); return { action: 'deny' }; });
+      child.webContents.setWindowOpenHandler(({ url }) => { if (!this.allowedHost(env, url, tab)) this.d.openExternal(url); return { action: 'deny' }; });
     });
     wc.on('before-input-event', (e, input) => {
       const s = this.d.matchShortcut(input);

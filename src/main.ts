@@ -118,6 +118,7 @@ function push(message?: string | null) {
       ...state,
       prod: !!envById(state.env)?.prod,
       ext: tabs.extStatus.get(state.env) ?? '',
+      extId: tabs.extIds.get(state.env) ?? '',
       browser: tabs.summary(state.env),
       tabCounts: Object.fromEntries(cfg.envs.map((e) => [e.id, tabs.forEnv(e.id).length])),
       bw: { unlocked: bw.unlocked, hasApiKey: bw.hasApiKey() },
@@ -1307,6 +1308,15 @@ function registerIpc() {
   });
   handle('find:stop', () => currentWc()?.stopFindInPage('clearSelection'));
   handle('downloads:menu', () => tabs.downloadsMenu());
+  // SN Utils' own popup and pages (Electron has no extension toolbar of its own).
+  handle('snutils:menu', (r: { x: number; y: number; width: number; height: number }) => {
+    const env = state.env;
+    const anchor = { x: px(r.x), y: px(r.y), width: px(r.width), height: px(r.height) };
+    Menu.buildFromTemplate([
+      { label: 'SN Utils popup', click: () => void tabs.extPopup(env, anchor) },
+      { label: 'Manage SN Utils (settings, Pro sign-in)', click: () => void tabs.openExtPage(env, 'manage.html').then(() => { layout(); push(); }) },
+    ]).popup({ window: win });
+  });
   handle('openIn', (envId: string) => { const t = tabs.activeTab(state.env); if (t) return openInEnv(envId, t.view?.webContents.getURL() || t.url); });
   handle('retryLogin', (envId: string) => { authBlocked.delete(envId); tabs.retryLogin(envId); push(); });
   handle('copyUrl', () => { const t = tabs.activeTab(state.env); if (t) { clipboard.writeText(t.view?.webContents.getURL() || t.url); push('Address copied'); } });
@@ -1825,6 +1835,7 @@ app.whenReady().then(async () => {
     onSessionChange: saveSoon,
     bookmark: addBookmark,
     openInEnv: (envId, url) => void openInEnv(envId, url),
+    reveal: (envId) => show('browser', envId),
     matchShortcut: (input) => matchShortcut({ ctrl: input.control || input.meta, shift: input.shift, alt: input.alt, code: input.code, key: input.key, type: input.type }),
     onMouseDown: pageMouseDown,
     guardFocus,

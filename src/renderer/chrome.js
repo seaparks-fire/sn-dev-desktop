@@ -126,7 +126,12 @@ function header() {
         style: `border-bottom-color:${e.id === S.env ? e.color : 'transparent'}`, onclick: () => api.call('show', 'browser', e.id),
       }, h('span', { class: 'dot', style: `background:${e.color}` }), e.id, e.prod ? h('span', { class: 'pill p2 tiny' }, 'PROD') : null))),
       h('div', { class: 'end' },
-        h('span', { class: 'meta', title: S.ext }, S.ext.replace(/^SN Utils /, 'SN Utils: ')),
+        S.extId
+          ? h('button', { class: 'meta', title: `${S.ext}: popup and settings`, 'aria-label': 'SN Utils menu', onclick: (e) => {
+            const r = e.currentTarget.getBoundingClientRect();
+            api.call('snutils:menu', { x: r.left, y: r.top, width: r.width, height: r.height });
+          } }, S.ext.replace(/^SN Utils /, 'SN Utils: '), ' ▾')
+          : h('span', { class: 'meta', title: S.ext }, S.ext.replace(/^SN Utils /, 'SN Utils: ')),
         paused ? h('button', { class: 'warnbtn', onclick: () => api.call('retryLogin', S.env), title: S.authBlocked[S.env] || 'Auto-login paused after a failed attempt' }, 'Retry login') : null,
         h('button', { onclick: () => act(() => api.call('bw:totp')), title: 'Copy the MFA code from Bitwarden' }, 'MFA code')),
     ];

@@ -18,6 +18,7 @@
   "private": true,
   "dependencies": {
     "axe-core": "^4.14.1",
+    "electron-chrome-extensions": "4.10.0",
     "electron-updater": "^6.8.11",
     "node-ical": "^0.27.7"
   },

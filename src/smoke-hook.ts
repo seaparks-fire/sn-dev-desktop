@@ -613,6 +613,42 @@ export async function run(ctx: any) {
     };
   });
   // Gov instances send signed-out pages to single sign-on, which can't work here: the tab goes to login.do, signs in, then opens the page.
+  // SN Utils opens its own pages and snutils.com in new tabs (chrome.tabs.create), which Electron alone can't do.
+  await step('extTabs', async () => {
+    const { webContents } = await import('electron');
+    const env = ctx.cfg.envs.find((e: any) => e.id === 'DEV');
+    const t = await ctx.tabs.newTab('DEV', `${base}/dev/home`);
+    const wc = t.view.webContents;
+    await until(() => wc.executeJavaScript(`document.documentElement.dataset.snddExt === 'content-script-ran'`).catch(() => false), 10000);
+    const contentScript = await wc.executeJavaScript(`document.documentElement.dataset.snddExt || ''`).catch(() => '');
+    await wc.executeJavaScript(`window.postMessage({ sndd: { open: 'manage.html' } }, '*')`);
+    const opened = await until(() => ctx.tabs.tabs.find((x: any) => /manage\.html$/.test(x.view?.webContents.getURL() || '')), 10000);
+    const openedActive = !!opened && ctx.tabs.activeTab('DEV')?.id === opened.id;
+    const extId = ctx.tabs.extIds.get('DEV');
+    const hosts = {
+      extTabSnutils: !!opened && ctx.tabs.allowedHost(env, 'https://snutils.com/connect?mode=extension', opened),
+      extTabOther: !!opened && ctx.tabs.allowedHost(env, 'https://example.com/', opened),
+      normalTabSnutils: ctx.tabs.allowedHost(env, 'https://snutils.com/connect', t),
+      ownExtPage: ctx.tabs.allowedHost(env, `chrome-extension://${extId}/manage.html`, t),
+      otherExtPage: ctx.tabs.allowedHost(env, 'chrome-extension://abcdefghijklmnopabcdefghijklmnop/x.html', t),
+    };
+    // An idle tab unloaded to save memory stays a tab (the extension library reports it as removed).
+    await sleep(20);
+    ctx.tabs.unloadIdle(0.0001, opened?.view);
+    const keptAfterUnload = ctx.tabs.tabs.includes(t) && t.view === null;
+    // The extension closing a tab closes it here.
+    await ctx.tabs.select(t.id);
+    await until(() => t.view?.webContents.executeJavaScript(`document.documentElement.dataset.snddExt === 'content-script-ran'`).catch(() => false), 10000);
+    await t.view.webContents.executeJavaScript(`window.postMessage({ sndd: { close: true } }, '*')`);
+    const closedByExt = !!(await until(() => !ctx.tabs.tabs.includes(t), 8000));
+    // The popup from the SN Utils menu.
+    const popupShown = await ctx.tabs.extPopup('DEV', { x: 10, y: 10, width: 20, height: 20 });
+    const popupLoaded = !!(await until(() => webContents.getAllWebContents().some((w) => /popup\.html$/.test(w.getURL())), 8000));
+    const menuOpened = await ctx.tabs.openExtPage('DEV', 'manage.html');
+    const pages = ctx.tabs.tabs.filter((x: any) => /manage\.html$/.test(x.url)).length;
+    for (const x of [...ctx.tabs.tabs]) if (/manage\.html$/.test(x.url)) ctx.tabs.close(x.id);
+    return { contentScript, opened: !!opened, openedActive, hosts, keptAfterUnload, closedByExt, popupShown, popupLoaded, menuOpened, pages };
+  });
   await step('ssoToLoginDo', async () => {
     await session.fromPartition('persist:env-dev').clearStorageData({ storages: ['cookies'] });
     await fetch(`${base}/test-sso?mode=on`);
