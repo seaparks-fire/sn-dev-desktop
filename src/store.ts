@@ -19,7 +19,8 @@ export type WebAppName = 'outlook' | 'teams' | 'claude';
 export type Sound = 'system' | 'chime' | 'ping' | 'pop' | 'none';
 export interface NotifyPref { enabled: boolean; sound: Sound }
 export interface NotifyPrefs { outlook: NotifyPref; teams: NotifyPref; claude: NotifyPref; jobs: NotifyPref; quietWhenVisible: boolean; muteUntil: string | null }
-export interface Panel { open: boolean; app: WebAppName; side: 'left' | 'right'; width: number }
+/** pinned: stays docked beside the page (never floats over it or closes when you click the page). */
+export interface Panel { open: boolean; app: WebAppName; side: 'left' | 'right'; width: number; pinned: boolean }
 
 export interface Data {
   todos: Todo[];
@@ -45,7 +46,7 @@ export interface Data {
 }
 
 const EMPTY: Data = { todos: [], focus: [], time: [], notes: {}, closed: [], alerted: {}, snippets: [], requests: [], releases: [], clones: {}, bookmarks: [], history: [], session: { tabs: [], groups: [], active: {} }, bookmarksBar: true, sidebarCollapsed: false, dayStarted: '',
-  panel: { open: false, app: 'teams', side: 'right', width: 480 },
+  panel: { open: false, app: 'teams', side: 'right', width: 480, pinned: false },
   notify: {
     outlook: { enabled: true, sound: 'chime' }, teams: { enabled: true, sound: 'pop' }, claude: { enabled: false, sound: 'none' },
     jobs: { enabled: true, sound: 'ping' }, quietWhenVisible: true, muteUntil: null,

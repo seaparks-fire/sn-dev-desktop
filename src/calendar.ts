@@ -157,3 +157,27 @@ export const READ_INBOX = `(() => {
   const items = [...list.querySelectorAll('[role="option"], [role="row"]')].slice(0, 30);
   return items.map((el) => ({ label: el.getAttribute('aria-label') || '', text: (el.innerText || '').slice(0, 600), id: el.getAttribute('data-convid') || el.id || '' }));
 })()`;
+
+/**
+ * Runs inside Teams or Outlook: clicks the chat or email that matches (by Outlook's conversation id, else by text),
+ * as if you'd clicked it in the list. Picks the tightest match, so a folder holding the chat isn't clicked instead.
+ */
+export function openItemScript(app: 'teams' | 'outlook', key: { id?: string; text?: string }) {
+  const sel = app === 'teams' ? '[role="treeitem"], [data-tid*="chat-list-item"], [role="listitem"]' : '[role="option"], [role="row"]';
+  return `(() => {
+    const norm = (s) => String(s || '').toLowerCase().replace(/\\s+/g, ' ').trim();
+    const id = ${JSON.stringify(key.id || '')};
+    const want = norm(${JSON.stringify(key.text || '')});
+    let el = id ? (document.querySelector('[data-convid="' + CSS.escape(id) + '"]') || document.getElementById(id)) : null;
+    if (!el && want) {
+      const hits = [...document.querySelectorAll(${JSON.stringify(sel)})]
+        .filter((e) => norm((e.getAttribute('aria-label') || '') + ' ' + e.innerText).includes(want));
+      hits.sort((a, b) => (a.innerText || '').length - (b.innerText || '').length);
+      el = hits[0] || null;
+    }
+    if (!el) return false;
+    el.scrollIntoView({ block: 'center' });
+    el.click();
+    return true;
+  })()`;
+}

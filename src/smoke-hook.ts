@@ -221,6 +221,47 @@ export async function run(ctx: any) {
   await call('show', 'today');
   await sleep(400);
   await shot('07-today-with-teams-panel');
+  // Microsoft 365: Bitwarden fills Microsoft's sign-in page once; a failure pauses it until you press Sign in.
+  await step('m365SignIn', async () => {
+    const log = async () => (await fetch(`${base}/ms-log`)).json() as Promise<{ msAttempts: number; msLast: string }>;
+    const wc = ctx.appView('outlook').webContents;
+    await wc.loadURL(`${base}/ms-login`);
+    const signedIn = !!(await until(() => wc.getURL().endsWith('/outlook?signedin=1'), 12000));
+    const okAttempt = (await log()).msLast;
+    await fetch(`${base}/test-ms?mode=bad`);
+    const before = (await log()).msAttempts;
+    await wc.loadURL(`${base}/ms-login`);
+    const paused = !!(await until(() => /paused/.test(ctx.state.m365Status), 12000));
+    await sleep(1500);
+    const triesWhileBad = (await log()).msAttempts - before;
+    await wc.loadURL(`${base}/ms-login`); // paused: nothing typed
+    await sleep(2500);
+    const triesAfterPause = (await log()).msAttempts - before;
+    await fetch(`${base}/test-ms?mode=ok`);
+    await call('m365:signin'); // the Today button clears the pause
+    await wc.loadURL(`${base}/ms-login`);
+    const resumed = !!(await until(() => wc.getURL().endsWith('/outlook?signedin=1'), 12000));
+    await wc.loadURL(`${base}/outlook`);
+    await call('panel:close');
+    return { signedIn, okAttempt, paused, triesWhileBad, triesAfterPause, resumed, status: ctx.state.m365Status };
+  });
+  // Clicking an alert or a Today row goes to that chat or email.
+  await step('openItems', async () => {
+    const teamsNote = await until(() => ctx.state.feed.find((f: any) => f.app === 'teams'), 6000);
+    if (!teamsNote) return { teamsNote: false };
+    await call('feed:open', teamsNote.id);
+    const teams = ctx.appViews.get('teams').webContents;
+    const teamsResult = await teams.executeJavaScript(`({ pageHandler: !!window.clicked, opened: window.opened || '' })`);
+    const teamsShown = ctx.store.data.panel.open && ctx.store.data.panel.app === 'teams';
+    const mailOpened = await call('mail:open', 'c2', 'Contractor access');
+    const outlook = ctx.appViews.get('outlook').webContents;
+    const mail = await outlook.executeJavaScript(`window.opened || ''`);
+    const bySubject = await call('mail:open', '', 'RE: allowance form');
+    const mail2 = await outlook.executeJavaScript(`window.opened || ''`);
+    const outlookShown = ctx.store.data.panel.open && ctx.store.data.panel.app === 'outlook';
+    await ctx.setPanel({ open: true, app: 'teams' }); // as the next steps expect
+    return { teamsNote: true, teamsResult, teamsShown, mailOpened, mail, bySubject, mail2, outlookShown };
+  });
   await step('panelResizeSide', async () => {
     await call('panel:drag', true);
     await call('panel:resize', 700);
@@ -254,6 +295,21 @@ export async function run(ctx: any) {
     page.sendInputEvent({ type: 'mouseDown', x: 40, y: 40, button: 'left', clickCount: 1 });
     page.sendInputEvent({ type: 'mouseUp', x: 40, y: 40, button: 'left', clickCount: 1 });
     const closedByClick = !!(await until(() => !ctx.store.data.panel.open, 3000));
+    // Pinned: same narrow window, but the panel docks beside the page and a page click leaves it open.
+    await call('panel:toggle', 'teams');
+    await call('panel:pin');
+    await sleep(300);
+    const pinnedFloats = ctx.panelFloats();
+    const pinnedMain = ctx.tabs.activeView('DEV').getBounds();
+    const pinnedPanel = ctx.appViews.get('teams').getBounds();
+    const pinnedSideBySide = pinnedMain.x + pinnedMain.width <= pinnedPanel.x + 1;
+    page.sendInputEvent({ type: 'mouseDown', x: 40, y: 40, button: 'left', clickCount: 1 });
+    page.sendInputEvent({ type: 'mouseUp', x: 40, y: 40, button: 'left', clickCount: 1 });
+    await sleep(500);
+    const pinnedStaysOpen = ctx.store.data.panel.open;
+    await shot('07d-pinned-panel');
+    await call('panel:pin');
+    await call('panel:close');
     ctx.win.setContentSize(1800, 900);
     await sleep(300);
     await call('panel:toggle', 'teams');
@@ -261,7 +317,7 @@ export async function run(ctx: any) {
     const mainWide = ctx.tabs.activeView('DEV').getBounds().width;
     ctx.win.setContentSize(w0, h0);
     await sleep(300);
-    return { narrow, mainX: main.x, mainW: main.width, onTop, floatClass, optionsScrollsSideways, closedByClick, wide, mainWide };
+    return { narrow, mainX: main.x, mainW: main.width, onTop, floatClass, optionsScrollsSideways, closedByClick, pinnedFloats, pinnedSideBySide, pinnedStaysOpen, wide, mainWide };
   });
   await step('sidebarSlim', async () => {
     await call('sidebar:toggle');
@@ -614,6 +670,24 @@ export async function run(ctx: any) {
   });
   // Gov instances send signed-out pages to single sign-on, which can't work here: the tab goes to login.do, signs in, then opens the page.
   // SN Utils opens its own pages and snutils.com in new tabs (chrome.tabs.create), which Electron alone can't do.
+  // ServiceNow links in Teams (even wrapped in Safe Links) open in that env's tabs; other links still go to your browser.
+  await step('teamsLinks', async () => {
+    const teams = ctx.appViews.get('teams') ?? (await call('panel:toggle', 'teams'), ctx.appViews.get('teams'));
+    await until(() => !teams.webContents.isLoading(), 8000);
+    const target = `${base}/dev/incident.do?sys_id=abc123`;
+    const wrapped = `https://aus01.safelinks.protection.outlook.com/?url=${encodeURIComponent(target)}&data=x`;
+    const before = ctx.smoke.external.length;
+    await teams.webContents.executeJavaScript(`window.open(${JSON.stringify(wrapped)}, '_blank')`, true);
+    const opened = await until(() => ctx.tabs.tabs.find((t: any) => t.env === 'DEV' && t.view?.webContents.getURL() === target), 8000);
+    const shown = ctx.state.section === 'browser' && ctx.state.env === 'DEV';
+    await teams.webContents.executeJavaScript(`window.open('https://example.com/page', '_blank')`, true);
+    await sleep(300);
+    const otherExternal = ctx.smoke.external.slice(before).includes('https://example.com/page');
+    const snExternal = ctx.smoke.external.slice(before).some((u: string) => u.includes('incident.do'));
+    if (opened) ctx.tabs.close(opened.id);
+    await call('panel:close');
+    return { opened: !!opened, shown, otherExternal, snExternal };
+  });
   await step('extTabs', async () => {
     const { webContents } = await import('electron');
     const env = ctx.cfg.envs.find((e: any) => e.id === 'DEV');

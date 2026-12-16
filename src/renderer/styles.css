@@ -30,6 +30,9 @@ button.link { border: 0; background: none; padding: 0; min-height: 0; color: var
 button.link.plain { font-family: inherit; font-size: inherit; }
 button.icon { border: 0; background: none; padding: 2px 6px; min-height: 0; color: var(--muted); }
 button.icon:hover:not(:disabled) { color: var(--text); background: var(--hover); }
+button.icon.on { color: var(--accent); background: var(--hover); }
+button.icon.pin { filter: grayscale(1); opacity: .75; }
+button.icon.pin.on { filter: none; opacity: 1; }
 button.star { border: 0; background: none; padding: 0 4px; min-height: 0; font-size: 16px; color: #e0a500; }
 input, textarea, select { font: inherit; padding: 6px 10px; border-radius: 6px; border: 1px solid var(--line2); background: var(--card); color: var(--text); min-height: var(--row); }
 input:not([type=checkbox]):not([type=color]):not([type=number]):not([type=date]) { width: 100%; }
@@ -302,3 +305,4 @@ button.small { min-height: 24px; padding: 1px 8px; font-size: 12px; }
 .ico-collapse { --i: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M15 6l-6 6 6 6'/%3E%3C/svg%3E"); }
 .ico-expand { --i: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M9 6l6 6-6 6'/%3E%3C/svg%3E"); }
 .ico-timer { --i: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Ccircle cx='12' cy='13' r='8'/%3E%3Cpath d='M12 9v4l2 2M9 2h6M12 2v3'/%3E%3C/svg%3E"); }
+.signin { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; margin-top: 6px; }

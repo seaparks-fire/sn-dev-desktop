@@ -136,6 +136,8 @@ export const DEFAULTS = {
   // Outlook & Teams
   outlookUrl: 'https://outlook.office.com/mail/',
   teamsUrl: 'https://teams.microsoft.com/',
+  m365AutoSignIn: true,
+  m365BitwardenItem: '',
   loadAppsInBackground: true,
   presenceKeepAlive: true,
   presenceIdleMinutes: 15,
@@ -275,6 +277,8 @@ export const SCHEMA: { id: string; title: string; items: SettingDef[] }[] = [
   { id: 'apps', title: 'Outlook & Teams', items: [
     { key: 'outlookUrl', label: 'Outlook address', type: 'url', restart: true },
     { key: 'teamsUrl', label: 'Teams address', type: 'url', restart: true },
+    { key: 'm365AutoSignIn', label: 'Sign in to Microsoft 365 from Bitwarden', type: 'bool', help: 'Fills your email and password on Microsoft\'s own sign-in page only. You still approve any Authenticator prompt.' },
+    { key: 'm365BitwardenItem', label: 'Bitwarden item for Microsoft 365', type: 'text', help: 'Its name. Leave empty to find it by its website, login.microsoftonline.com.' },
     { key: 'loadAppsInBackground', label: 'Load Outlook and Teams at startup', type: 'bool', help: 'Needed for notifications before you first open them.' },
     { key: 'presenceKeepAlive', label: 'Keep Teams Available while I\'m using the PC', type: 'bool' },
     { key: 'presenceIdleMinutes', label: 'Go Away after I\'m idle for', type: 'number', min: 1, max: 60, unit: 'min' },

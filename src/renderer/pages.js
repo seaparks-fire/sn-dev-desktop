@@ -269,7 +269,11 @@ function meetingsCard(now) {
         m.online ? h('span', { class: 'pill tiny' }, 'online') : null,
         nowOn ? h('span', { class: 'pill tiny p3' }, 'now') : null);
     })) : null,
-    h('div', { class: 'muted tiny' }, S.calendar.status || 'Reading your calendar…'));
+    S.calendar.signIn || S.m365Status
+      ? h('div', { class: 'signin' }, h('button', { class: 'primary', onclick: () => api.call('m365:signin') }, 'Sign in to Microsoft 365'),
+        S.m365Status ? h('span', { class: 'muted tiny' }, S.m365Status) : h('span', { class: 'muted tiny' }, 'Outlook and Teams, in one go. Bitwarden fills it in.'))
+      : null,
+    S.calendar.signIn ? null : h('div', { class: 'muted tiny' }, S.calendar.status || 'Reading your calendar…'));
 }
 
 function inboxCard() {
@@ -283,7 +287,7 @@ function inboxCard() {
     h('div', { class: 'toolbar', style: 'margin:0' }, h('span', { class: 'section-label', style: 'flex:1' }, total ? `Unread email (${total})` : 'Recent email'),
       h('button', { class: 'icon', 'aria-label': 'Refresh email', onclick: () => api.call('inbox:refresh') }, '⟳')),
     list.length ? h('ul', { class: 'plain mail' }, ...list.map((m) => h('li', {},
-      h('button', { class: 'mailrow', onclick: () => openApp('outlook'), title: m.preview },
+      h('button', { class: 'mailrow', onclick: () => api.call('mail:open', m.id, m.subject), title: m.preview },
         h('span', { class: 'from' + (m.unread ? ' unread' : '') }, m.from), h('span', { class: 'muted tiny' }, m.when),
         h('span', { class: 'subj' }, m.subject))))) : null,
     total && more > 0 ? h('button', { class: 'link plain tiny', onclick: () => openApp('outlook') }, `${more} more unread in Outlook`) : null,
@@ -296,7 +300,7 @@ function feedCard() {
     h('div', { class: 'toolbar', style: 'margin:0' }, h('span', { class: 'section-label', style: 'flex:1' }, 'Messages'),
       h('button', { class: 'link plain tiny', onclick: () => api.call('feed:clear') }, 'Clear')),
     h('ul', { class: 'plain mail' }, ...S.feed.slice(0, 8).map((f) => h('li', {},
-      h('button', { class: 'mailrow', onclick: () => openApp(f.app) },
+      h('button', { class: 'mailrow', onclick: () => api.call('feed:open', f.id) },
         h('span', { class: 'from' }, f.title), h('span', { class: 'muted tiny' }, `${f.app === 'teams' ? 'Teams' : f.app === 'outlook' ? 'Email' : 'Claude'} · ${timeOf(f.at)}`),
         h('span', { class: 'subj' }, f.body))))));
 }

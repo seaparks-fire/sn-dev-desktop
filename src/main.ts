@@ -27,7 +27,8 @@ import { exportData, importData } from './backup';
 import { startUpdater, UpdateState } from './updater';
 import { inspectCatalogItem, catalogMarkdown, executionMap, widgetUsage, runQuery, recordHistory, aclView, updateSetStatus, emailTrace, findProperties, compareProperties, reviewPrompt } from './devtools2';
 import { explainText, toGlideRecord, fromGlideRecord } from './query';
-import { Meeting, Mail, meetingsFromLabels, meetingsFromIcs, parseMailItems, nextMeeting, currentMeeting, READ_CALENDAR, READ_INBOX } from './calendar';
+import { msStepScript } from './inject';
+import { Meeting, Mail, meetingsFromLabels, meetingsFromIcs, parseMailItems, nextMeeting, currentMeeting, READ_CALENDAR, READ_INBOX, openItemScript } from './calendar';
 
 // Heights shared with the renderer (it draws these strips; web views sit below them).
 const L = { sidebar: 200, slim: 56, minMain: 720, toast: 340, header: 44, tabstrip: 34, toolbar: 38, bookmarks: 30, banner: 30, panelHead: 40, handle: 6 };
@@ -78,7 +79,9 @@ const state = {
   selfTest: null as null | { running: boolean; results: { env: string; checks: Check[] }[] },
   focusSession: null as null | { until: string; minutes: number; jobNumber?: string },
   meetings: [] as Meeting[],
-  calendar: { source: null as null | 'outlook' | 'ics', status: '', updated: null as string | null },
+  calendar: { source: null as null | 'outlook' | 'ics', status: '', updated: null as string | null, signIn: false },
+  /** Microsoft 365 sign-in problem to show on Today, if any. */
+  m365Status: '',
   inbox: [] as Mail[],
   inboxStatus: '',
   feed: [] as { id: string; app: WebAppName; title: string; body: string; at: string }[],
@@ -203,6 +206,107 @@ function prepareAppSession(partition: string) {
   ses.setSpellCheckerLanguages([cfg.spellcheckLanguage]);
 }
 
+/** Teams and Outlook wrap links in Safe Links; the real address is in its "url" parameter. */
+function unwrapLink(url: string): string {
+  try {
+    const u = new URL(url);
+    if (/(^|\.)safelinks\.protection\.outlook\.com$/i.test(u.hostname) || /atp-safelinks/i.test(u.pathname)) return u.searchParams.get('url') || url;
+  } catch { /* bad URL */ }
+  return url;
+}
+
+/** The environment whose instance a link points at, if any. */
+function envForUrl(url: string): Env | undefined {
+  try {
+    const u = new URL(url);
+    return cfg.envs.find((e) => {
+      try {
+        const base = new URL(e.url);
+        const prefix = base.pathname.replace(/\/+$/, '');
+        return base.hostname.toLowerCase() === u.hostname.toLowerCase() && (!prefix || u.pathname === prefix || u.pathname.startsWith(prefix + '/'));
+      } catch { return false; }
+    });
+  } catch { return undefined; }
+}
+
+/** A ServiceNow link from Teams or Outlook opens in its environment's tabs, not your normal browser. */
+function openLink(url: string) {
+  const real = unwrapLink(url);
+  const env = envForUrl(real);
+  if (env) void openEnvUrl(env.id, real);
+  else openExternal(url); // not ours: keep the Safe Links check
+}
+
+async function openEnvUrl(envId: string, url: string) {
+  await show('browser', envId);
+  await tabs.newTab(envId, url);
+  layout();
+  push();
+}
+
+// ---------- Microsoft 365 sign-in (Outlook and Teams share one session) ----------
+
+const MS_LOGIN = /^login\.(microsoftonline|microsoft|live)\.com$/i;
+function isMsLogin(url: string) {
+  try {
+    const u = new URL(url);
+    return (u.protocol === 'https:' && MS_LOGIN.test(u.hostname)) || (isSmoke() && u.pathname.startsWith('/ms-login'));
+  } catch { return false; }
+}
+const msBusy = new WeakSet<Electron.WebContents>();
+let msPaused = false;
+let msPasswordAt = 0;
+
+/** Fills Microsoft's sign-in page from Bitwarden: once per attempt, and paused after a failure so the account can't lock. */
+async function msSignIn(wc: Electron.WebContents) {
+  if (!cfg.m365AutoSignIn || msPaused || msBusy.has(wc) || wc.isDestroyed() || !isMsLogin(wc.getURL())) return;
+  if (!bw.unlocked) { state.m365Status = 'Unlock Bitwarden and Microsoft 365 will sign in for you.'; return push(); }
+  msBusy.add(wc);
+  try {
+    let item;
+    try { item = await bw.item(cfg.m365BitwardenItem || undefined, 'https://login.microsoftonline.com/'); } catch (e) {
+      state.m365Status = `Microsoft 365: ${(e as Error).message}. Set the item under Options › Outlook & Teams.`;
+      return push();
+    }
+    // Microsoft swaps steps (email, password, account picker, Authenticator) without loading a new page: follow along for up to ~30 s.
+    for (let i = 0; i < 45 && !wc.isDestroyed() && isMsLogin(wc.getURL()); i++) {
+      const host = new URL(wc.getURL()).hostname;
+      const step = await wc.executeJavaScript(msStepScript(host, item.username, item.password, Date.now() - msPasswordAt > 60_000)).catch(() => 'other');
+      if (step === 'error' || step === 'password-again') {
+        msPaused = true;
+        state.m365Status = 'Microsoft sign-in didn\'t work, so auto sign-in is paused (so your account isn\'t locked). Check the Bitwarden item, then press Sign in to Microsoft 365.';
+        return push();
+      }
+      if (step === 'password') { msPasswordAt = Date.now(); state.m365Status = ''; push(); }
+      await pause(700);
+    }
+  } finally { msBusy.delete(wc); }
+}
+
+/** Signed in (left Microsoft's sign-in page): bring the other app and Today's meetings and email up to date. */
+function onM365SignedIn(from: Electron.WebContents) {
+  state.m365Status = '';
+  msPasswordAt = 0; // it worked: a later sign-in may type the password again
+  for (const n of ['outlook', 'teams'] as const) {
+    const other = appViews.get(n)?.webContents;
+    if (other && other !== from && !other.isDestroyed() && isMsLogin(other.getURL())) other.loadURL(appUrl(n));
+  }
+  void refreshCalendar();
+  scheduleInboxRead();
+  push('Signed in to Microsoft 365');
+}
+
+/** Today's one button: open Outlook's sign-in (once) and let Bitwarden fill it. */
+async function m365SignIn() {
+  msPaused = false;
+  msPasswordAt = 0;
+  state.m365Status = '';
+  const wc = await readyApp('outlook');
+  if (!wc) return;
+  if (isMsLogin(wc.getURL())) void msSignIn(wc);
+  else { void refreshCalendar(); push('Already signed in to Microsoft 365'); }
+}
+
 function appUrl(name: WebAppName) {
   return name === 'outlook' ? cfg.outlookUrl : name === 'teams' ? cfg.teamsUrl : cfg.claudeProjectUrl;
 }
@@ -224,12 +328,23 @@ function appView(name: WebAppName): WebContentsView {
   });
   const wc = view.webContents;
   guardFocus(wc);
+  if (name !== 'claude') {
+    let onLogin = false;
+    const check = () => {
+      const now = isMsLogin(wc.getURL());
+      if (now) void msSignIn(wc);
+      else if (onLogin) onM365SignedIn(wc);
+      onLogin = now;
+    };
+    wc.on('did-finish-load', check);
+    wc.on('did-navigate-in-page', check);
+  }
   // Sign-in popups stay in the app (same session); other links go to your normal browser.
   wc.setWindowOpenHandler(({ url }) => {
     try {
-      if (spec.popupHosts.test(new URL(url).hostname)) return { action: 'allow' };
+      if (!envForUrl(unwrapLink(url)) && spec.popupHosts.test(new URL(url).hostname)) return { action: 'allow' };
     } catch { /* bad URL */ }
-    openExternal(url);
+    openLink(url);
     return { action: 'deny' };
   });
   wc.on('page-title-updated', (_e, title) => {
@@ -255,6 +370,8 @@ function appView(name: WebAppName): WebContentsView {
       for (const sug of p.dictionarySuggestions.slice(0, 5)) items.push({ label: sug, click: () => wc.replaceMisspelling(sug) });
       items.push({ type: 'separator' });
     }
+    const linkEnv = p.linkURL ? envForUrl(unwrapLink(p.linkURL)) : undefined;
+    if (linkEnv) items.push({ label: `Open in ${linkEnv.id}`, click: () => void openEnvUrl(linkEnv.id, unwrapLink(p.linkURL)) });
     if (p.linkURL) items.push({ label: 'Open link in your browser', click: () => openExternal(p.linkURL) }, { label: 'Copy link address', click: () => clipboard.writeText(p.linkURL) }, { type: 'separator' });
     if (p.isEditable) items.push({ role: 'cut' }, { role: 'copy' }, { role: 'paste' }, { type: 'separator' });
     else if (p.selectionText) items.push({ role: 'copy' }, { type: 'separator' });
@@ -364,10 +481,42 @@ function onWebAppNotification(name: WebAppName, n: { title: string; body: string
   push();
   if (name === 'outlook') scheduleInboxRead();
   if (cfg.quietWhenVisible && appVisible(name)) return id;
-  notify(name, n.title || (name === 'teams' ? 'Teams' : name === 'outlook' ? 'Outlook' : 'Claude'), n.body, () => {
-    void openWebApp(name).then(() => appViews.get(name)?.webContents.send('webapp:click', id));
-  });
+  notify(name, n.title || (name === 'teams' ? 'Teams' : name === 'outlook' ? 'Outlook' : 'Claude'), n.body, () => void openFeedItem(id));
   return id;
+}
+
+const pause = (ms: number) => new Promise((r) => setTimeout(r, ms));
+
+/** Open the app and wait until its page has loaded. */
+async function readyApp(name: WebAppName) {
+  await openWebApp(name);
+  const wc = appViews.get(name)?.webContents;
+  for (let i = 0; wc && wc.isLoading() && i < 40; i++) await pause(250);
+  return wc;
+}
+
+/** A notification or Today "Messages" row: go to that chat or email. */
+async function openFeedItem(id: string) {
+  const f = state.feed.find((x) => x.id === id);
+  if (!f) return;
+  const wc = await readyApp(f.app);
+  if (!wc || f.app === 'claude') return;
+  // The page's own click handler knows exactly where the alert goes; if it doesn't go anywhere, find it in the list.
+  const before = wc.getURL();
+  wc.send('webapp:click', id);
+  await pause(1200);
+  if (wc.isDestroyed() || wc.getURL() !== before) return;
+  const keys = f.app === 'outlook' ? [f.body.split('\n')[0], f.title] : [f.title, f.body.slice(0, 40)];
+  for (const text of keys) {
+    if (text && (await wc.executeJavaScript(openItemScript(f.app, { text })).catch(() => false))) return;
+  }
+}
+
+/** A Today email row: open that email in Outlook. */
+async function openMail(id: string, subject: string) {
+  const wc = await readyApp('outlook');
+  if (!wc) return false;
+  return !!(await wc.executeJavaScript(openItemScript('outlook', { id, text: subject })).catch(() => false));
 }
 
 /** Bring an app forward wherever it lives: the panel if it's allowed there, otherwise full view. */
@@ -387,7 +536,7 @@ async function refreshCalendar() {
       const res = await net.fetch(cfg.calendarIcsUrl);
       if (!res.ok) throw new Error(`calendar link returned ${res.status}`);
       state.meetings = meetingsFromIcs(await res.text(), today);
-      state.calendar = { source: 'ics', status: `${state.meetings.length} today from your published calendar`, updated: new Date().toISOString() };
+      state.calendar = { source: 'ics', signIn: false, status: `${state.meetings.length} today from your published calendar`, updated: new Date().toISOString() };
     } else if (cfg.readCalendar) {
       if (!calView) {
         prepareAppSession(WEB_APPS.outlook.partition);
@@ -407,14 +556,14 @@ async function refreshCalendar() {
       // Outlook may move to a new address (outlook.cloud.microsoft); only a sign-in page means signed out.
       const host = new URL(calView.webContents.getURL() || url).host;
       if (/(^|\.)(login\.microsoftonline\.com|login\.live\.com|login\.microsoft\.com)$/.test(host) || (!labels.length && !/outlook|cloud\.microsoft|office/.test(host))) {
-        state.calendar = { source: null, status: 'Sign in to Outlook in the side panel, then meetings will appear here.', updated: null };
+        state.calendar = { source: null, status: 'Sign in to Microsoft 365, then your meetings will appear here.', updated: null, signIn: true };
       } else {
         state.meetings = meetingsFromLabels(labels, today);
-        state.calendar = { source: 'outlook', status: labels.length ? `${state.meetings.length} today, read from Outlook` : 'No meetings found in Outlook\'s calendar today (or its layout changed).', updated: new Date().toISOString() };
+        state.calendar = { source: 'outlook', signIn: false, status: labels.length ? `${state.meetings.length} today, read from Outlook` : 'No meetings found in Outlook\'s calendar today (or its layout changed).', updated: new Date().toISOString() };
       }
     } else {
       state.meetings = [];
-      state.calendar = { source: null, status: '', updated: null };
+      state.calendar = { source: null, status: '', updated: null, signIn: false };
     }
   } catch (e) {
     state.calendar = { ...state.calendar, status: `Couldn't read meetings: ${(e as Error).message}` };
@@ -487,6 +636,13 @@ function panelWidth() {
   return Math.round(Math.min(max, Math.max(320, store.data.panel.width || cfg.panelWidth)));
 }
 
+function togglePin() {
+  store.data.panel.pinned = !store.data.panel.pinned;
+  saveSoon();
+  layout();
+  push(store.data.panel.pinned ? 'Panel pinned: it stays beside the page' : 'Panel unpinned');
+}
+
 async function setPanel(patch: Partial<typeof store.data.panel>) {
   const p = store.data.panel;
   const wasOpen = p.open;
@@ -546,9 +702,9 @@ function sidebarW() {
   return px(store.data.sidebarCollapsed ? L.slim : L.sidebar);
 }
 
-/** On a narrow window the panel floats over the page (and closes when you click the page) instead of squashing it. */
+/** On a narrow window the panel floats over the page (and closes when you click the page) instead of squashing it, unless it's pinned. */
 function panelFloats() {
-  if (!win || win.isDestroyed() || !store.data.panel.open) return false;
+  if (!win || win.isDestroyed() || !store.data.panel.open || store.data.panel.pinned) return false;
   const [w] = win.getContentSize();
   return w - sidebarW() - panelWidth() < px(L.minMain);
 }
@@ -1243,6 +1399,7 @@ function registerIpc() {
     await bw.unlock(pw);
     authBlocked.clear();
     tabs.resumeAll();
+    for (const n of ['outlook', 'teams'] as const) { const w = appViews.get(n)?.webContents; if (w) void msSignIn(w); }
     push('Bitwarden unlocked');
     void sync();
   });
@@ -1383,6 +1540,10 @@ function registerIpc() {
   handle('panel:full', async () => { const name = store.data.panel.app; await setPanel({ open: false }); await show(name); });
   handle('panel:drag', (on: boolean) => { state.dragging = on; layout(); if (!on) { saveSoon(); push(); } });
   handle('panel:resize', (w: number) => { store.data.panel.width = Math.round(w); if (!state.dragging) layout(); });
+  handle('panel:pin', () => togglePin());
+  handle('m365:signin', () => m365SignIn());
+  handle('feed:open', (id: string) => openFeedItem(String(id)));
+  handle('mail:open', (id: string, subject: string) => openMail(String(id ?? ''), String(subject ?? '')));
   handle('panel:menu', () => {
     const p = store.data.panel;
     Menu.buildFromTemplate([
@@ -1393,6 +1554,7 @@ function registerIpc() {
       { label: 'Dock left', type: 'radio', checked: p.side === 'left', click: () => { store.data.panel.side = 'left'; layout(); push(); } },
       { label: 'Dock right', type: 'radio', checked: p.side === 'right', click: () => { store.data.panel.side = 'right'; layout(); push(); } },
       { type: 'separator' },
+      { label: 'Pin beside the page', type: 'checkbox', checked: p.pinned, click: () => togglePin() },
       { label: 'Open full width', click: () => void ipcInvoke('panel:full') },
       { label: 'Reload', click: () => appViews.get(p.app)?.webContents.reload() },
       { label: 'Close panel', click: () => void setPanel({ open: false }) },

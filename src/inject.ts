@@ -45,3 +45,38 @@ export const FOCUS_COMPOSER = `(() => {
   el.focus();
   return true;
 })()`;
+
+/**
+ * One step of Microsoft's sign-in page (it swaps steps without loading a new page): fills the email, or the
+ * password when allowed, or picks your account tile. Only on the exact host the app checked. Returns the step seen.
+ */
+export function msStepScript(host: string, username: string, password: string, allowPassword: boolean): string {
+  return `(() => {
+    if (location.hostname !== ${JSON.stringify(host)}) return 'other';
+    const U = ${JSON.stringify(username)};
+    const vis = (e) => !!e && e.offsetParent !== null;
+    const err = [...document.querySelectorAll('#usernameError, #passwordError, #idTD_Error, .alert-error')].find((e) => vis(e) && (e.innerText || '').trim());
+    if (err) return 'error';
+    const set = (el, v) => {
+      el.focus();
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set.call(el, v);
+      el.dispatchEvent(new Event('input', { bubbles: true }));
+      el.dispatchEvent(new Event('change', { bubbles: true }));
+    };
+    const next = () => { const b = document.querySelector('#idSIButton9, input[type=submit], button[type=submit]'); if (vis(b) && !b.disabled) b.click(); };
+    const pass = [...document.querySelectorAll('input[name="passwd"], input[type="password"]')].find(vis);
+    if (pass) {
+      if (!${allowPassword}) return 'password-again';
+      set(pass, ${JSON.stringify(password)});
+      next();
+      return 'password';
+    }
+    const email = [...document.querySelectorAll('input[name="loginfmt"], input[type="email"]')].find(vis);
+    if (email) { if (!email.value) set(email, U); next(); return 'email'; }
+    const tile = [...document.querySelectorAll('[role="button"], [role="listitem"], .table, .tile')]
+      .filter((t) => vis(t) && (t.innerText || '').toLowerCase().includes(U.toLowerCase()))
+      .sort((a, b) => (a.innerText || '').length - (b.innerText || '').length)[0];
+    if (tile) { tile.click(); return 'picker'; }
+    return 'other';
+  })()`;
+}

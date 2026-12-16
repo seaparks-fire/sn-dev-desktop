@@ -294,6 +294,7 @@ function renderPanel(force) {
     h('span', { class: 'grow' }),
     h('button', { class: 'icon', 'aria-label': 'Back', onclick: () => api.call('app:nav', p.app, 'back') }, '←'),
     h('button', { class: 'icon', 'aria-label': 'Reload', onclick: () => api.call('app:nav', p.app, 'reload') }, '⟳'),
+    h('button', { class: 'icon pin' + (p.pinned ? ' on' : ''), 'aria-label': p.pinned ? 'Unpin panel' : 'Pin panel', 'aria-pressed': String(!!p.pinned), title: p.pinned ? 'Pinned: stays beside the page. Click to unpin.' : 'Pin beside the page', onclick: () => api.call('panel:pin') }, '📌'),
     h('button', { class: 'icon', 'aria-label': 'Open full width', title: 'Open full width', onclick: () => api.call('panel:full') }, '⤢'),
     h('button', { class: 'icon', 'aria-label': 'Panel options', title: 'Width, side and more', onclick: () => api.call('panel:menu') }, '⋯'),
     h('button', { class: 'icon', 'aria-label': 'Close panel', title: `Close (${S.cfg.shortcuts.panelClose})`, onclick: () => api.call('panel:close') }, '✕'),

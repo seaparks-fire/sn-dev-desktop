@@ -193,14 +193,38 @@ function start(cb) {
       const yesterday = new Date(start.getTime() - 86400e3);
       return send(200, 'text/calendar', ['BEGIN:VCALENDAR', 'VERSION:2.0', 'BEGIN:VEVENT', 'UID:standup-1', `DTSTART:${z(yesterday)}`, `DTEND:${z(new Date(yesterday.getTime() + 15 * 60e3))}`, 'RRULE:FREQ=DAILY', 'SUMMARY:Daily standup', 'LOCATION:Microsoft Teams Meeting', 'END:VEVENT', 'END:VCALENDAR'].join('\r\n'));
     }
+    // Like Microsoft's sign-in: one page whose email and password steps swap in place.
+    if (url.pathname === '/test-ms') { log.msBad = url.searchParams.get('mode') === 'bad'; return send(200, 'text/plain', 'ok'); }
+    if (url.pathname === '/ms-attempt') { log.msAttempts = (log.msAttempts || 0) + 1; log.msLast = url.searchParams.get('u') + '|' + url.searchParams.get('p'); return send(200, 'text/plain', 'ok'); }
+    if (url.pathname === '/ms-log') return send(200, 'application/json', JSON.stringify({ msAttempts: log.msAttempts || 0, msLast: log.msLast || '' }));
+    if (url.pathname === '/ms-login') {
+      return send(200, 'text/html', `<!doctype html><title>Sign in to your account</title>
+        <div id="email"><input name="loginfmt" type="email"></div>
+        <div id="pw" style="display:none"><input name="passwd" type="password"><div id="passwordError" style="display:none">Your account or password is incorrect.</div></div>
+        <input type="submit" id="idSIButton9" value="Next">
+        <script>
+          const bad = ${log.msBad ? 'true' : 'false'};
+          document.getElementById('idSIButton9').onclick = async () => {
+            const u = document.querySelector('[name=loginfmt]').value, p = document.querySelector('[name=passwd]').value;
+            if (document.getElementById('pw').style.display === 'none') { if (u) { document.getElementById('email').style.display = 'none'; document.getElementById('pw').style.display = ''; } return; }
+            await fetch('/ms-attempt?u=' + encodeURIComponent(u) + '&p=' + encodeURIComponent(p));
+            if (!bad && u === 'stephen@act.example' && p === 'mspass') location.href = '/outlook?signedin=1';
+            else document.getElementById('passwordError').style.display = '';
+          };
+        </script>`);
+    }
     if (url.pathname === '/outlook' || url.pathname === '/teams') {
       const app = url.pathname.slice(1);
-      const inbox = app === 'outlook' ? '<div role="listbox"><div role="option" aria-label="Unread Sam Analyst RE: allowance form" data-convid="c1">Sam Analyst<br>RE: allowance form<br>10:42 am<br>Can you check the cost centre default?</div><div role="option" aria-label="Pat Caller Contractor access" data-convid="c2">Pat Caller<br>Contractor access<br>Yesterday<br>Thanks, all working now.</div></div>' : '';
+      const inbox = app === 'outlook' ? '<div role="listbox"><div role="option" aria-label="Unread Sam Analyst RE: allowance form" data-convid="c1">Sam Analyst<br>RE: allowance form<br>10:42 am<br>Can you check the cost centre default?</div><div role="option" aria-label="Pat Caller Contractor access" data-convid="c2">Pat Caller<br>Contractor access<br>Yesterday<br>Thanks, all working now.</div></div>'
+        // Teams' chat list: chats inside a folder, like Favourites.
+        : '<div role="tree"><div role="treeitem" aria-label="Favourites">Favourites<div role="treeitem">Pat Caller</div><div role="treeitem">Sam Analyst</div></div></div>';
       return send(200, 'text/html', page(app, `Fake ${app}${inbox}`, `
         setTimeout(() => {
           document.title = '(3) ${app}';
           window.lastNote = new Notification('${app === 'teams' ? 'Sam Analyst' : 'New email from Sam'}', { body: '${app === 'teams' ? 'Can you look at the allowance form?' : 'RE: allowance form'}' });
           window.lastNote.onclick = () => { window.clicked = true; };
+          // Which chat or email got opened.
+          document.addEventListener('click', (e) => { const t = e.target.closest('[role="option"], [role="treeitem"]'); if (t) window.opened = t.dataset.convid || t.firstChild.textContent.trim(); });
         }, 300);`));
     }
     if (url.pathname === '/prod' || url.pathname === '/prod/') {
