@@ -140,7 +140,7 @@ function envEditor() {
       h('label', { class: 'check' }, h('input', { type: 'checkbox', checked: e.autoLogin !== false, onchange: (ev) => set(i, 'autoLogin', ev.target.checked) }), 'Auto-login'),
       h('button', { class: 'icon', 'aria-label': `Move ${e.id} up`, disabled: i === 0, onclick: () => move(i, -1) }, '↑'),
       h('button', { class: 'icon', 'aria-label': `Move ${e.id} down`, disabled: i === envDraft.length - 1, onclick: () => move(i, 1) }, '↓'),
-      h('button', { class: 'icon', 'aria-label': `Remove ${e.id}`, onclick: () => { envDraft.splice(i, 1); render(true); } }, '✕'))),
+      h('button', { class: 'icon', 'aria-label': `Remove ${e.id}`, onclick: () => { envDraft.splice(i, 1); render(true); } }, ic('close')))),
     h('div', { class: 'toolbar', style: 'margin:0' },
       h('button', { onclick: () => { envDraft.push({ id: `ENV${envDraft.length + 1}`, url: 'https://', color: '#9aa1ad', bitwardenItem: '', allowHosts: '', prod: false, autoLogin: true }); render(true); } }, '+ Add instance'),
       h('span', { style: 'flex:1' }),

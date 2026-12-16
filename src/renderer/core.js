@@ -11,6 +11,11 @@ let S = null; // latest state from main
 const UI = { selectedJob: null, workFilter: 'all', codeTerm: '', codeResult: null, codeInactive: null, notesQuery: '', todayText: null, optionsSection: 'general', optionsQuery: '' };
 
 // h('div', {class: 'x', onclick: fn}, 'text', child, [more], null)
+/** A line icon from styles.css (decorative: the button carries the label). */
+function ic(name) {
+  return h('span', { class: 'ico sm ico-' + name, 'aria-hidden': 'true' });
+}
+
 function h(tag, props, ...kids) {
   const el = document.createElement(tag);
   for (const [k, v] of Object.entries(props || {})) {

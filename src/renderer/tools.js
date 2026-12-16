@@ -121,7 +121,7 @@ const TOOLS = {
       h('div', { class: 'toolbar', style: 'margin-top:8px' }, name, h('button', { onclick: () => act(() => api.call('req:save', { id: R.id || '', name: R.name || R.path, env: toolEnv(), method: method.value, path: path.value, body: body.value })) }, 'Save request')),
       S.store.requests.length ? h('div', { class: 'toolbar' }, h('span', { class: 'muted' }, 'Saved:'), ...S.store.requests.map((q) => h('span', { class: 'chip' },
         h('button', { class: 'link plain', onclick: () => { TOOLS_UI.rest = { ...q }; TOOLS_UI.env = q.env; render(true); } }, `${q.method} ${q.name}`),
-        h('button', { class: 'icon', 'aria-label': `Delete saved request ${q.name}`, onclick: () => act(() => api.call('req:delete', q.id)) }, '✕')))) : null,
+        h('button', { class: 'icon', 'aria-label': `Delete saved request ${q.name}`, onclick: () => act(() => api.call('req:delete', q.id)) }, ic('close'))))) : null,
       toolOut('rest', (r) => h('div', { class: 'card' }, h('div', {}, h('span', { class: 'pill ' + (r.status < 300 ? '' : 'p2') }, r.status), ' ', h('span', { class: 'muted' }, `${r.ms} ms`), ' ', h('button', { onclick: () => api.call('copy', r.body) }, 'Copy')), h('pre', { class: 'code' }, r.body))),
     ];
   },
@@ -190,7 +190,7 @@ const TOOLS = {
         h('div', { class: 'hits', style: 'margin-top:12px' }, ...list.map((x) => h('div', { class: 'hit' },
           h('div', { class: 'toolbar', style: 'margin:0' }, h('strong', {}, x.name), h('button', { onclick: () => api.call('copy', x.code) }, 'Copy'),
             h('button', { onclick: () => { TOOLS_UI.snip = { ...x, q: Sn.q }; render(true); } }, 'Edit'),
-            h('button', { class: 'icon', 'aria-label': `Delete ${x.name}`, onclick: () => act(() => api.call('snip:delete', x.id)) }, '✕')),
+            h('button', { class: 'icon', 'aria-label': `Delete ${x.name}`, onclick: () => act(() => api.call('snip:delete', x.id)) }, ic('close'))),
           h('pre', { class: 'code' }, x.code))))),
       h('div', { class: 'detail' }, h('div', { class: 'card' }, h('strong', {}, Sn.id ? 'Edit snippet' : 'New snippet'), name, code,
         h('div', { class: 'toolbar', style: 'margin:0' },
@@ -209,7 +209,7 @@ const TOOLS = {
         const done = CHECKS.filter((c) => r.checks[c]).length;
         return h('div', { class: 'hit' + (done === CHECKS.length ? ' good' : '') },
           h('div', { class: 'toolbar', style: 'margin:0' }, h('strong', {}, r.updateSet), h('span', { class: 'muted' }, `${done}/${CHECKS.length} checks`),
-            h('button', { class: 'icon', 'aria-label': `Delete ${r.updateSet}`, onclick: () => act(() => api.call('rel:delete', r.id)) }, '✕')),
+            h('button', { class: 'icon', 'aria-label': `Delete ${r.updateSet}`, onclick: () => act(() => api.call('rel:delete', r.id)) }, ic('close'))),
           h('div', { class: 'toolbar', style: 'margin:0' }, h('span', { class: 'muted' }, 'Applied in:'), ...S.cfg.envs.map((e) => h('label', { class: 'check' }, h('input', { type: 'checkbox', checked: !!r.envs[e.id], onchange: () => toggle('envs', e.id) }), e.id))),
           h('div', { class: 'toolbar', style: 'margin:0' }, ...CHECKS.map((c) => h('label', { class: 'check' }, h('input', { type: 'checkbox', checked: !!r.checks[c], onchange: () => toggle('checks', c) }), c))));
       })),

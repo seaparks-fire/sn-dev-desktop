@@ -39,6 +39,12 @@ function greeting(now) {
 }
 
 const timeOf = (iso) => new Date(iso).toLocaleTimeString('en-AU', { hour: 'numeric', minute: '2-digit' });
+/** "9:00–9:30 am", or "11:30 am–12:15 pm" when it crosses midday: short enough for one line. */
+const rangeOf = (a, b) => {
+  const [x, y] = [timeOf(a), timeOf(b)];
+  const suf = (t) => t.replace(/^[\d:.\s]+/, '');
+  return suf(x) === suf(y) ? `${x.slice(0, x.length - suf(x).length).trim()}–${y}` : `${x}–${y}`;
+};
 const minsUntil = (iso, now = new Date()) => Math.round((new Date(iso) - now) / 60000);
 const fmtMins = (m) => (m >= 60 ? `${Math.floor(m / 60)}h ${String(m % 60).padStart(2, '0')}m` : `${m} min`);
 const nextMeeting = (now = new Date()) => S.meetings.find((m) => !m.allDay && new Date(m.end) > now);
@@ -82,7 +88,7 @@ function briefing(now) {
       h('span', { class: 'muted' }, now.toLocaleDateString('en-AU', { weekday: 'long', day: 'numeric', month: 'long' }), ' · synced ', S.syncing ? 'now…' : ago(S.lastSync))),
     S.store.dayStarted !== dayKey(now) && now.getHours() < S.cfg.workEndHour
       ? h('div', { class: 'toolbar', style: 'margin:0' },
-        h('button', { class: 'primary', onclick: startDay, title: `${S.bw.unlocked ? '' : 'Unlock Bitwarden, '}sync your jobs and sign in to ${S.cfg.envs.map((e) => e.id).join(', ')}` }, '☕ Start my day'),
+        h('button', { class: 'primary', onclick: startDay, title: `${S.bw.unlocked ? '' : 'Unlock Bitwarden, '}sync your jobs and sign in to ${S.cfg.envs.map((e) => e.id).join(', ')}` }, 'Start my day'),
         h('span', { class: 'muted' }, `${S.bw.unlocked ? '' : 'Unlocks Bitwarden, '}syncs and signs in to ${S.cfg.envs.map((e) => e.id).join(', ')}`))
       : !S.bw.unlocked ? h('div', { class: 'toolbar', style: 'margin:0' }, h('span', {}, 'Unlock Bitwarden to log in and sync your jobs.'), h('button', { class: 'primary', onclick: openUnlock }, 'Unlock')) : null,
     leftOff(now),
@@ -169,7 +175,7 @@ PAGES.today = function () {
     if (r) act(() => api.call('todo:edit', t.id, r.text));
   } }, t.text, t.jobNumber ? h('button', { class: 'pill linkpill', onclick: () => goJob(t.jobSysId) }, t.jobNumber) : null),
   t.done ? null : star('todo:' + t.id, t.text),
-  h('button', { class: 'icon', 'aria-label': `Delete ${t.text}`, onclick: () => act(() => api.call('todo:delete', t.id)) }, '✕'));
+  h('button', { class: 'icon', 'aria-label': `Delete ${t.text}`, onclick: () => act(() => api.call('todo:delete', t.id)) }, ic('close')));
 
   const r = running();
   const todayTotals = totalsBy(S.store.time, new Date(now.getFullYear(), now.getMonth(), now.getDate()), now);
@@ -190,7 +196,7 @@ PAGES.today = function () {
             h('button', { class: 'link', onclick: () => goJob(j.sysId) }, j.number), ' ', j.shortDescription, ' ', h('span', { class: 'muted' }, fmtWhen(j.due)))))
             : h('div', { class: 'muted' }, `Nothing due in the next ${S.cfg.dueSoonHours} hours.`)),
         h('div', { class: 'card' }, h('div', { class: 'section-label' }, `To-dos (${todos.length})`), addForm,
-          h('ul', { class: 'plain' }, ...todos.map(todoRow)),
+          todos.length ? h('ul', { class: 'plain' }, ...todos.map(todoRow)) : null,
           doneToday.length ? h('details', {}, h('summary', { class: 'muted' }, `Done today (${doneToday.length})`), h('ul', { class: 'plain' }, ...doneToday.map(todoRow))) : null,
           S.store.todos.some((t) => t.done) ? h('div', {}, h('button', { onclick: () => act(() => api.call('todo:clearDone')) }, 'Clear finished to-dos')) : null)),
       h('div', { class: 'detail col' },
@@ -199,7 +205,7 @@ PAGES.today = function () {
             : lastTimedJob() ? h('div', { class: 'toolbar', style: 'margin:0' }, h('span', { class: 'muted' }, 'Back from a meeting?'),
               h('button', { class: 'primary', onclick: () => act(() => api.call('timer:start', lastTimedJob().sysId)) }, `▶ Resume ${lastTimedJob().number}`))
               : h('div', { class: 'muted' }, 'No timer running. Start one from a job.'),
-          h('div', { class: 'section-label' }, `Today · ${fmtDur(loggedToday)}`),
+          h('div', { class: 'section-label' }, 'Today · ', h('span', { class: 'nocaps' }, fmtDur(loggedToday))),
           todayTotals.length ? h('dl', { class: 'kv' }, ...todayTotals.flatMap((t) => [h('dt', {}, t.jobNumber), h('dd', {}, fmtDur(t.ms))])) : h('div', { class: 'muted' }, 'Nothing logged yet.')),
         meetingsCard(now),
         inboxCard(),
@@ -257,14 +263,14 @@ function meetingsCard(now) {
   const timed = ms.filter((m) => !m.allDay).length;
   return h('div', { class: 'card' },
     h('div', { class: 'toolbar', style: 'margin:0' }, h('span', { class: 'section-label', style: 'flex:1' }, 'Meetings today'),
-      h('button', { class: 'icon', 'aria-label': 'Refresh meetings', title: S.calendar.updated ? `Updated ${ago(S.calendar.updated)}` : 'Refresh', onclick: () => api.call('cal:refresh') }, '⟳')),
+      h('button', { class: 'icon', 'aria-label': 'Refresh meetings', title: S.calendar.updated ? `Updated ${ago(S.calendar.updated)}` : 'Refresh', onclick: () => api.call('cal:refresh') }, ic('reload'))),
     timed ? h('div', { class: 'muted' }, `${plural(timed, 'meeting')} · ${fmtMins(load.meeting)} · `,
       h('span', { class: load.free < 90 ? 'error' : '' }, `${fmtMins(load.free)} of dev time left`)) : null,
     ms.length ? h('ul', { class: 'plain meetings' }, ...ms.map((m) => {
       const past = !m.allDay && new Date(m.end) <= now;
       const nowOn = !m.allDay && new Date(m.start) <= now && !past;
       return h('li', { class: past ? 'past' : nowOn ? 'now' : '' },
-        h('span', { class: 'mtime' }, m.allDay ? 'All day' : `${timeOf(m.start)}–${timeOf(m.end)}`),
+        h('span', { class: 'mtime' }, m.allDay ? 'All day' : rangeOf(m.start, m.end)),
         h('button', { class: 'link plain', onclick: () => openApp(m.online ? 'teams' : 'outlook'), title: m.online ? 'Opens Teams' : 'Opens Outlook' }, m.title),
         m.online ? h('span', { class: 'pill tiny' }, 'online') : null,
         nowOn ? h('span', { class: 'pill tiny p3' }, 'now') : null);
@@ -285,7 +291,7 @@ function inboxCard() {
   const more = total - Math.min(unreadMail.length, list.length);
   return h('div', { class: 'card' },
     h('div', { class: 'toolbar', style: 'margin:0' }, h('span', { class: 'section-label', style: 'flex:1' }, total ? `Unread email (${total})` : 'Recent email'),
-      h('button', { class: 'icon', 'aria-label': 'Refresh email', onclick: () => api.call('inbox:refresh') }, '⟳')),
+      h('button', { class: 'icon', 'aria-label': 'Refresh email', onclick: () => api.call('inbox:refresh') }, ic('reload'))),
     list.length ? h('ul', { class: 'plain mail' }, ...list.map((m) => h('li', {},
       h('button', { class: 'mailrow', onclick: () => api.call('mail:open', m.id, m.subject), title: m.preview },
         h('span', { class: 'from' + (m.unread ? ' unread' : '') }, m.from), h('span', { class: 'muted tiny' }, m.when),
@@ -320,8 +326,8 @@ PAGES.work = function () {
     S.syncError ? h('span', { class: 'error' }, S.syncError) : null,
     f === 'queue' && S.queueError ? h('span', { class: 'error' }, 'Queue: ' + S.queueError) : null,
     h('div', { style: 'flex:1' }),
-    ...filters.map(([id, l]) => h('button', { 'aria-pressed': String(f === id), class: f === id ? 'primary' : '', onclick: () => { UI.workFilter = id; render(true); } }, l)),
-    h('button', { onclick: () => act(() => api.call('work:sync')), disabled: S.syncing, title: S.cfg.shortcuts.sync }, S.syncing ? 'Syncing…' : 'Sync now'));
+    h('div', { class: 'seg', role: 'group', 'aria-label': 'Show' }, ...filters.map(([id, l]) => h('button', { 'aria-pressed': String(f === id), class: f === id ? 'on' : '', onclick: () => { UI.workFilter = id; render(true); } }, l))),
+    h('button', { class: 'withicon', onclick: () => act(() => api.call('work:sync')), disabled: S.syncing, title: S.cfg.shortcuts.sync }, ic('reload'), S.syncing ? 'Syncing…' : 'Sync now'));
 
   if (!jobs.length) {
     const empty = f === 'queue' ? 'Nothing unassigned in your groups.' : S.bw.unlocked ? 'No active jobs assigned to you, or not synced yet.' : 'Unlock Bitwarden to sync your jobs.';
@@ -329,14 +335,13 @@ PAGES.work = function () {
   }
 
   const table = h('table', { class: 'jobs' },
-    h('thead', {}, h('tr', {}, ...['', 'Number', 'Short description', 'State', 'Priority', 'Due'].map((t, i) => h('th', { scope: 'col', style: i === 0 ? 'width:36px' : null }, t)))),
+    h('thead', {}, h('tr', {}, ...['', 'Number', 'Short description', 'Priority', 'Due'].map((t, i) => h('th', { scope: 'col', style: i === 0 ? 'width:36px' : null }, t)))),
     h('tbody', {}, ...jobs.map((j) => {
       const ds = dueStatus(j);
       return h('tr', { class: j.sysId === UI.selectedJob ? 'sel' : '' },
         h('td', {}, star('job:' + j.sysId, j.number)),
         h('td', {}, h('button', { class: 'link', onclick: () => { UI.selectedJob = j.sysId; render(true); } }, j.number), S.store.notes[j.sysId] ? h('span', { class: 'muted', title: 'Has your notes' }, ' ✎') : null),
-        h('td', {}, j.shortDescription),
-        h('td', {}, j.state),
+        h('td', { class: 'desc' }, h('div', { class: 'clamp2', title: j.shortDescription }, j.shortDescription), h('div', { class: 'muted tiny' }, j.state)),
         h('td', {}, h('span', { class: prioClass(j.priority) }, j.priority)),
         h('td', {}, fmtWhen(j.due), ds ? h('div', {}, h('span', { class: 'pill p2' }, DUE_LABEL[ds])) : null));
     })));

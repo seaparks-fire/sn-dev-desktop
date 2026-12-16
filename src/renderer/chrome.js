@@ -47,7 +47,7 @@ function sidebar() {
   for (const id of items) {
     const isApp = !!WEB_APP[id];
     const inPanel = isApp && panel.open && panel.app === id;
-    const current = S.section === id || inPanel;
+    const current = S.section === id; // one current page; an app open in the panel just gets an accent bar
     const badge = badgeFor(id);
     out.push(h('button', {
       class: 'navbtn' + (inPanel ? ' in-panel' : ''), 'aria-current': current ? 'page' : null,
@@ -85,7 +85,7 @@ function sidebar() {
       h('button', { class: 'icon' + (S.bw.unlocked ? ' on' : ''), onclick: S.bw.unlocked ? () => act(() => api.call('bw:lock')) : openUnlock,
         title: S.bw.unlocked ? 'Bitwarden unlocked: click to lock' : 'Bitwarden locked: click to unlock', 'aria-label': S.bw.unlocked ? 'Lock Bitwarden' : 'Unlock Bitwarden' },
       h('span', { class: 'ico ico-' + (S.bw.unlocked ? 'unlock' : 'lock') })),
-      S.update.status === 'ready' ? h('button', { class: 'primary', onclick: () => api.call('update:install'), title: `Restart to update (${S.update.version})` }, '⟳') : null));
+      S.update.status === 'ready' ? h('button', { class: 'primary', onclick: () => api.call('update:install'), title: `Restart to update (${S.update.version})` }, ic('reload')) : null));
     return out;
   }
   if (run) {
@@ -97,7 +97,8 @@ function sidebar() {
   }
   if (nm) {
     out.push(h('button', { class: 'navbtn small meetingnext' + (live || mins <= 10 ? ' soon' : ''), onclick: () => openApp(nm.online ? 'teams' : 'outlook'), title: nm.title },
-      h('span', {}, live ? `Now: ${nm.title}` : `${new Date(nm.start).toLocaleTimeString('en-AU', { hour: 'numeric', minute: '2-digit' })} ${nm.title}`),
+      h('span', { class: 'mlabel' }, h('span', { class: 'ico ico-clock', 'aria-hidden': 'true' }),
+        h('span', { class: 'mtext' }, live ? `Now: ${nm.title}` : `${new Date(nm.start).toLocaleTimeString('en-AU', { hour: 'numeric', minute: '2-digit' })} ${nm.title}`)),
       live ? null : h('span', { class: 'badge' }, mins >= 60 ? `${Math.floor(mins / 60)}h` : `${mins}m`)));
   }
   if (S.focusSession) {
@@ -142,8 +143,8 @@ function header() {
         h('span', { class: 'dot', style: `background:${S.presence ? 'var(--accent)' : 'var(--muted)'}` }), S.presence ? `Presence follows activity (${S.cfg.presenceIdleMinutes} min)` : 'Presence keep-alive off') : null,
       findBox(),
       S.cfg.panelApps.includes(S.section) ? h('button', { onclick: () => api.call('panel:toggle', S.section), title: 'Move to the side panel' }, 'Open in side panel') : null,
-      h('button', { onclick: () => api.call('nav', 'back'), 'aria-label': 'Back' }, '←'),
-      h('button', { onclick: () => api.call('nav', 'reload'), 'aria-label': 'Reload' }, '⟳'))];
+      h('button', { onclick: () => api.call('nav', 'back'), 'aria-label': 'Back' }, ic('back')),
+      h('button', { onclick: () => api.call('nav', 'reload'), 'aria-label': 'Reload' }, ic('reload')))];
   }
   return [h('h1', {}, SECTION_NAMES[S.section] || ''), h('div', { class: 'end' },
     h('button', { class: 'ghost', onclick: openPalette, title: 'Jump to anything' }, 'Search or run a command… ', h('kbd', {}, S.cfg.shortcuts.palette || '')))];
@@ -182,7 +183,7 @@ function tabstrip() {
     },
     t.loading ? h('span', { class: 'spinner', 'aria-hidden': 'true' }) : null,
     t.pinned ? h('span', { class: 'pin', 'aria-label': 'Pinned' }, '•') : h('span', { class: 'ttl' }, shortTitle(t.title)),
-    t.pinned ? null : h('button', { class: 'x', 'aria-label': `Close ${t.title}`, onclick: (e) => { e.stopPropagation(); api.call('tab:close', t.id); } }, '✕')));
+    t.pinned ? null : h('button', { class: 'x', 'aria-label': `Close ${t.title}`, onclick: (e) => { e.stopPropagation(); api.call('tab:close', t.id); } }, ic('close'))));
   }
   out.push(h('button', { class: 'newtab', 'aria-label': 'New tab', title: `New tab (${S.cfg.shortcuts.newTab})`, onclick: () => api.call('tab:new'),
     ondragover: (e) => e.preventDefault(), ondrop: (e) => { e.preventDefault(); if (dragTab) api.call('tab:move', dragTab, null); dragTab = null; } }, '+'));
@@ -209,23 +210,23 @@ function toolbar() {
   });
   const bookmarked = S.store.bookmarks.some((bm) => (bm.env === '*' || bm.env === S.env) && shown && bm.path === shown);
   return [
-    h('button', { 'aria-label': 'Back', title: `Back (${S.cfg.shortcuts.back})`, disabled: !b.canBack, onclick: () => api.call('nav', 'back') }, '←'),
-    h('button', { 'aria-label': 'Forward', title: `Forward (${S.cfg.shortcuts.forward})`, disabled: !b.canForward, onclick: () => api.call('nav', 'forward') }, '→'),
-    h('button', { 'aria-label': 'Reload', title: `Reload (${S.cfg.shortcuts.reload})`, onclick: () => api.call('nav', 'reload') }, '⟳'),
+    h('button', { 'aria-label': 'Back', title: `Back (${S.cfg.shortcuts.back})`, disabled: !b.canBack, onclick: () => api.call('nav', 'back') }, ic('back')),
+    h('button', { 'aria-label': 'Forward', title: `Forward (${S.cfg.shortcuts.forward})`, disabled: !b.canForward, onclick: () => api.call('nav', 'forward') }, ic('forward')),
+    h('button', { 'aria-label': 'Reload', title: `Reload (${S.cfg.shortcuts.reload})`, onclick: () => api.call('nav', 'reload') }, ic('reload')),
     h('div', { class: 'addr' }, h('span', { class: 'dot', style: `background:${env ? env.color : 'var(--muted)'}` }), addr,
       h('button', { class: 'icon', 'aria-label': bookmarked ? 'Bookmarked' : 'Bookmark this page', title: `Bookmark (${S.cfg.shortcuts.bookmark})`, onclick: () => api.call('bm:add') }, bookmarked ? '★' : '☆')),
     b.zoom !== 100 ? h('button', { title: 'Reset zoom', onclick: () => api.call('zoom', 'reset') }, `${b.zoom}%`) : null,
     findBox(),
     h('select', { 'aria-label': 'Open this page in another environment', title: 'Open this page in…', onchange: (e) => { if (e.target.value) api.call('openIn', e.target.value); e.target.value = ''; } },
       h('option', { value: '' }, 'Open in…'), ...S.cfg.envs.filter((e) => e.id !== S.env).map((e) => h('option', { value: e.id }, e.id))),
-    h('button', { 'aria-label': 'Copy address', title: 'Copy address', onclick: () => api.call('copyUrl') }, '⧉'),
-    h('button', { 'aria-label': 'Downloads', title: 'Downloads', onclick: () => api.call('downloads:menu') }, '⬇', S.downloads ? h('span', { class: 'badge hot' }, S.downloads) : null),
-    h('button', { 'aria-label': 'Reopen closed tab', title: `Reopen closed tab (${S.cfg.shortcuts.reopenTab})`, disabled: !b.closedCount, onclick: () => api.call('tab:reopen') }, '↺'),
+    h('button', { 'aria-label': 'Copy address', title: 'Copy address', onclick: () => api.call('copyUrl') }, ic('copy')),
+    h('button', { 'aria-label': 'Downloads', title: 'Downloads', onclick: () => api.call('downloads:menu') }, ic('download'), S.downloads ? h('span', { class: 'badge hot' }, S.downloads) : null),
+    h('button', { 'aria-label': 'Reopen closed tab', title: `Reopen closed tab (${S.cfg.shortcuts.reopenTab})`, disabled: !b.closedCount, onclick: () => api.call('tab:reopen') }, ic('undo')),
   ];
 }
 
 function findBox() {
-  if (!findOpen) return h('button', { 'aria-label': 'Find in page', title: `Find in page (${S.cfg.shortcuts.find})`, onclick: openFind }, '⌕');
+  if (!findOpen) return h('button', { 'aria-label': 'Find in page', title: `Find in page (${S.cfg.shortcuts.find})`, onclick: openFind }, ic('search'));
   const input = h('input', {
     id: 'findinput', class: 'find', value: findText, placeholder: 'Find in page', 'aria-label': 'Find in page',
     oninput: (e) => { findText = e.target.value; api.call('find', findText, true, false); },
@@ -237,7 +238,7 @@ function findBox() {
   return h('span', { class: 'findbox' }, input, h('span', { class: 'muted tiny', id: 'foundcount' }, found ? `${found.active}/${found.total}` : ''),
     h('button', { class: 'icon', 'aria-label': 'Previous match', onclick: () => api.call('find', findText, false, true) }, '↑'),
     h('button', { class: 'icon', 'aria-label': 'Next match', onclick: () => api.call('find', findText, true, true) }, '↓'),
-    h('button', { class: 'icon', 'aria-label': 'Close find', onclick: closeFind }, '✕'));
+    h('button', { class: 'icon', 'aria-label': 'Close find', onclick: closeFind }, ic('close')));
 }
 function openFind() {
   if (!['browser', 'outlook', 'teams', 'claude'].includes(S.section)) { const i = document.querySelector('#page input[type=search]'); if (i) i.focus(); return; }
@@ -292,12 +293,12 @@ function renderPanel(force) {
     ...S.cfg.panelApps.map((a) => h('button', { class: 'papp' + (p.app === a ? ' on' : ''), onclick: () => api.call('panel:toggle', a), 'aria-pressed': String(p.app === a) },
       WEB_APP[a], S.cfg.showBadges && S.unread[a] ? h('span', { class: 'badge hot' }, S.unread[a]) : null)),
     h('span', { class: 'grow' }),
-    h('button', { class: 'icon', 'aria-label': 'Back', onclick: () => api.call('app:nav', p.app, 'back') }, '←'),
-    h('button', { class: 'icon', 'aria-label': 'Reload', onclick: () => api.call('app:nav', p.app, 'reload') }, '⟳'),
-    h('button', { class: 'icon pin' + (p.pinned ? ' on' : ''), 'aria-label': p.pinned ? 'Unpin panel' : 'Pin panel', 'aria-pressed': String(!!p.pinned), title: p.pinned ? 'Pinned: stays beside the page. Click to unpin.' : 'Pin beside the page', onclick: () => api.call('panel:pin') }, '📌'),
-    h('button', { class: 'icon', 'aria-label': 'Open full width', title: 'Open full width', onclick: () => api.call('panel:full') }, '⤢'),
-    h('button', { class: 'icon', 'aria-label': 'Panel options', title: 'Width, side and more', onclick: () => api.call('panel:menu') }, '⋯'),
-    h('button', { class: 'icon', 'aria-label': 'Close panel', title: `Close (${S.cfg.shortcuts.panelClose})`, onclick: () => api.call('panel:close') }, '✕'),
+    h('button', { class: 'icon', 'aria-label': 'Back', onclick: () => api.call('app:nav', p.app, 'back') }, ic('back')),
+    h('button', { class: 'icon', 'aria-label': 'Reload', onclick: () => api.call('app:nav', p.app, 'reload') }, ic('reload')),
+    h('button', { class: 'icon pin' + (p.pinned ? ' on' : ''), 'aria-label': p.pinned ? 'Unpin panel' : 'Pin panel', 'aria-pressed': String(!!p.pinned), title: p.pinned ? 'Pinned: stays beside the page. Click to unpin.' : 'Pin beside the page', onclick: () => api.call('panel:pin') }, ic('pin')),
+    h('button', { class: 'icon', 'aria-label': 'Open full width', title: 'Open full width', onclick: () => api.call('panel:full') }, ic('maximize')),
+    h('button', { class: 'icon', 'aria-label': 'Panel options', title: 'Width, side and more', onclick: () => api.call('panel:menu') }, ic('more')),
+    h('button', { class: 'icon', 'aria-label': 'Close panel', title: `Close (${S.cfg.shortcuts.panelClose})`, onclick: () => api.call('panel:close') }, ic('close')),
   ], force);
   $('panelbody').textContent = S.dragging ? WEB_APP[p.app] : '';
 }

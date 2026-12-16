@@ -64,7 +64,7 @@ function paletteItems(raw) {
   cmd('Refresh meetings', () => api.call('cal:refresh'), 'calendar');
   cmd('Refresh email', () => api.call('inbox:refresh'), 'inbox mail');
   for (const m of S.meetings) add('Meeting', `${m.allDay ? 'All day' : new Date(m.start).toLocaleTimeString('en-AU', { hour: 'numeric', minute: '2-digit' })} ${m.title}`, () => openApp(m.online ? 'teams' : 'outlook'), { keywords: 'meeting calendar' });
-  for (const m of S.inbox.slice(0, 15)) add('Email', `${m.from}: ${m.subject}`, () => openApp('outlook'), { keywords: 'mail ' + m.preview });
+  for (const m of S.inbox.slice(0, 15)) add('Email', `${m.from}: ${m.subject}`, () => api.call('mail:open', m.id, m.subject), { keywords: 'mail ' + m.preview });
   cmd('Run self-test', () => { UI.optionsSection = 'selftest'; api.call('show', 'settings'); api.call('selftest'); }, 'diagnose check');
   cmd('Toggle bookmarks bar', () => api.call('key', { ctrl: true, shift: true, alt: false, code: 'KeyB', key: 'B' }), 'bookmarks');
 
@@ -92,7 +92,11 @@ function paletteItems(raw) {
   for (const [sysId, n] of Object.entries(S.store.notes)) add('Note', `${n.number} ${n.title}`, () => (allJobs().some((j) => j.sysId === sysId) ? goJob(sysId) : (UI.notesQuery = n.number, api.call('show', 'notes'))), { keywords: n.text.slice(0, 300) });
   for (const hst of P.history) add('History', hst.title || hst.url, () => api.call('history:open', hst.env, hst.url), { hint: hst.env, keywords: hst.url });
 
-  return out.filter((x) => x.s > 0).sort((a, b) => b.s - a.s).slice(0, 60);
+  const best = out.filter((x) => x.s > 0).sort((a, b) => b.s - a.s).slice(0, 60);
+  // Keep each kind together under one heading, kinds in order of their best match.
+  const rank = new Map();
+  best.forEach((x, i) => { if (!rank.has(x.group)) rank.set(x.group, i); });
+  return best.map((x, i) => [x, i]).sort(([a, i], [b, j]) => rank.get(a.group) - rank.get(b.group) || i - j).map(([x]) => x);
 }
 
 function openPalette() {
@@ -118,7 +122,7 @@ function drawPalette() {
     const head = it.group !== lastGroup ? h('li', { class: 'pgroup', role: 'presentation' }, it.group) : null;
     lastGroup = it.group;
     return [head, h('li', { role: 'option', id: `pi-${i}`, 'aria-selected': String(i === P.index), class: i === P.index ? 'on' : '', onclick: () => runItem(i), onmousemove: () => { if (P.index !== i) { P.index = i; drawPalette(); } } },
-      h('span', {}, it.label), it.hint ? h('span', { class: 'muted tiny' }, it.hint) : null)];
+      h('span', {}, it.label), it.hint ? h('span', { class: 'muted tiny' }, it.hint) : null)].filter(Boolean);
   }));
   $('paletteinput').setAttribute('aria-activedescendant', `pi-${P.index}`);
   const on = list.querySelector('.on');
