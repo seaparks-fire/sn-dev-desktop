@@ -159,13 +159,13 @@ function header() {
         envInfoChip(),
         cloneChip(),
         S.extId
-          ? h('button', { class: 'meta', title: `${S.ext}: popup and settings`, 'aria-label': 'SN Utils menu', onclick: (e) => {
+          ? h('button', { class: 'meta compact', title: `${S.ext}: popup and settings`, 'aria-label': 'SN Utils menu', onclick: (e) => {
             const r = e.currentTarget.getBoundingClientRect();
             api.call('snutils:menu', { x: r.left, y: r.top, width: r.width, height: r.height });
-          } }, S.ext.replace(/^SN Utils /, 'SN Utils: '), ' ▾')
-          : h('span', { class: 'meta', title: S.ext }, S.ext.replace(/^SN Utils /, 'SN Utils: ')),
+          } }, 'SN Utils ▾')
+          : S.ext ? h('span', { class: 'meta compact muted', title: S.ext }, 'SN Utils') : null,
         paused ? h('button', { class: 'warnbtn', onclick: () => api.call('retryLogin', S.env), title: S.authBlocked[S.env] || 'Auto-login paused after a failed attempt' }, 'Retry login') : null,
-        h('button', { onclick: () => act(() => api.call('bw:totp')), title: 'Copy the MFA code from Bitwarden' }, 'MFA code'),
+        S.browser.signingIn || paused ? h('button', { onclick: () => act(() => api.call('bw:totp')), title: 'Copy the MFA code from Bitwarden' }, 'MFA code') : null,
         ...appButtons()),
     ];
   }

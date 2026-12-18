@@ -390,3 +390,4 @@ body.on-prod #header { background: color-mix(in srgb, var(--danger) 18%, var(--b
 .notelist .ntitle { font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .notecard .noteedit { min-height: 320px; }
 button.danger { color: var(--danger); border-color: var(--danger); }
+.meta.compact { padding: 2px 8px; font-size: 12px; min-height: 28px; }

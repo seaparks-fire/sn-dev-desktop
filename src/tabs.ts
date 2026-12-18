@@ -208,6 +208,8 @@ export class EnvTabs {
       tabs: this.forEnv(envId).map((t) => ({ id: t.id, title: t.title, url: t.url, active: tab?.id === t.id, unloaded: !t.view, groupId: t.groupId ?? null, pinned: !!t.pinned, loading: t.loading })),
       groups: this.groups.filter((g) => g.env === envId).map((g) => ({ ...g, hex: GROUP_COLORS[g.color] ?? g.color })),
       split: this.isSplit(envId),
+      /** The active tab is on a sign-in or MFA page (the MFA code button only shows then). */
+      signingIn: !!wc && signingIn(wc.getURL()),
       url: tab?.url ?? '',
       canBack: !!wc?.navigationHistory.canGoBack(),
       canForward: !!wc?.navigationHistory.canGoForward(),
@@ -659,16 +661,32 @@ export class EnvTabs {
     }
     // A whole new page (e.g. native UI → portal) can be handed a fresh frame that Electron doesn't draw until the
     // view is hidden and shown again. When the visible tab finishes a full load: redraw, and nudge its size.
-    const repaint = (nudge: boolean) => {
-      if (!tab.view || wc.isDestroyed() || !this.d.isShown(tab.view)) return;
-      wc.invalidate();
-      if (!nudge) return;
-      const b = tab.view.getBounds();
-      if (b.width > 2) { tab.view.setBounds({ ...b, width: b.width - 1 }); setTimeout(() => this.d.relayout(), 16); }
+    // Native UI → portal (or workspace) can leave the old page on screen until the view is hidden and shown again,
+    // which is what switching tabs does. So when a link takes you to a different kind of page, do just that.
+    const kindOf = (url: string) => {
+      try {
+        const p = new URL(url).pathname.toLowerCase();
+        if (p.startsWith('/now/')) return 'workspace';
+        if (/\.do$/.test(p) || p === '/') return 'native';
+        return 'portal:' + p.split('/')[1];
+      } catch { return ''; }
+    };
+    let lastKind = kindOf(tab.url);
+    let flipPending = false;
+    const flip = () => {
+      const v = tab.view;
+      if (!v || wc.isDestroyed() || !this.d.isShown(v)) return;
+      v.setVisible(false);
+      setTimeout(() => { if (!wc.isDestroyed() && this.d.isShown(v)) v.setVisible(true); wc.invalidate(); this.d.relayout(); }, 30);
       this.repaints++;
     };
-    wc.on('did-navigate', () => repaint(false));
-    wc.on('did-finish-load', () => repaint(true));
+    wc.on('did-navigate', (_e, url) => {
+      const k = kindOf(url);
+      if (k !== lastKind) { lastKind = k; flipPending = true; }
+      if (!wc.isDestroyed()) wc.invalidate();
+    });
+    wc.on('dom-ready', () => { if (flipPending) flip(); });
+    wc.on('did-finish-load', () => { if (flipPending) { flipPending = false; flip(); } });
     wc.on('focus', () => {
       // In split view, the pane you click becomes the active tab (address bar, shortcuts).
       if (this.split.get(env.id)?.includes(tab.id) && this.active.get(env.id) !== tab.id) { this.active.set(env.id, tab.id); this.d.push(); }

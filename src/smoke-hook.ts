@@ -852,6 +852,8 @@ export async function run(ctx: any) {
     await call('show', 'browser', 'DEV');
     await call('tab:select', t.id);
     await sleep(300);
+    const mfaWhenSignedIn = await ui(`[...document.querySelectorAll('#header button')].some((b) => b.textContent === 'MFA code')`);
+    const snUtilsLabel = await ui(`document.querySelector('button[aria-label="SN Utils menu"]')?.textContent || ''`);
     const labels = await ui(`[...document.querySelectorAll('.ptab')].map((x) => (x.querySelector('.ttl') || {}).textContent + '|' + ((x.querySelector('.tabico') || {}).className || ''))`);
     // History: titles recorded, no sign-in pages; the page lists and deletes.
     const hist = await call('history:list', '', '', 2000);
@@ -865,7 +867,7 @@ export async function run(ctx: any) {
     const afterDelete = (await call('history:list', '', '', 2000)).some((x: any) => x.at === portalVisit?.at);
     ctx.tabs.close(t.id);
     await call('show', 'browser', 'DEV');
-    return { repainted, drawn, splitBounds, splitBtn, unsplit, devX, prodX, prodClass, labels, loginInHistory, portalVisit: !!portalVisit, histRows, afterDelete };
+    return { mfaWhenSignedIn, snUtilsLabel, repainted, drawn, splitBounds, splitBtn, unsplit, devX, prodX, prodClass, labels, loginInHistory, portalVisit: !!portalVisit, histRows, afterDelete };
   });
   // Notes: formatted job notes, clean pasting, standalone notes, archive/restore/delete, copy for a work note; DND during Focus.
   await step('notesRich', async () => {
