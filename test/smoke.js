@@ -77,6 +77,7 @@ fakeSn.start((server, base, log) => {
       ok('Outlook web notification → app alert + sound + badge', r.notifications && r.notifications.outlook && r.notifications.outlook.silent === true && r.notifications.sound && r.notifications.badge === 3, r.notifications),
       ok('notification click target opens panel', r.notificationClick === true),
       ok('Microsoft 365: Bitwarden fills email then password on the sign-in page and you land in Outlook', r.m365SignIn && r.m365SignIn.signedIn && r.m365SignIn.okAttempt === 'stephen@act.example|mspass', r.m365SignIn),
+      ok('Microsoft 365: hand-over to the organisation\'s own sign-in page (ADFS) is filled too', r.m365SignIn && r.m365SignIn.adfs && r.m365SignIn.adfsAttempt === 'stephen@act.example|mspass', r.m365SignIn),
       ok('Microsoft 365: a wrong password is tried once, then paused until you press Sign in to Microsoft 365', r.m365SignIn && r.m365SignIn.paused && r.m365SignIn.triesWhileBad === 1 && r.m365SignIn.triesAfterPause === 1 && r.m365SignIn.resumed, r.m365SignIn),
       ok('Outlook: inbox and Inbox unread count read on a hidden page, even with an email open in the panel; badge shows it', r.outlookReader && r.outlookReader.unread === 7 && r.outlookReader.inboxRead && /7 unread/.test(r.outlookReader.badge), r.outlookReader),
       ok('Outlook: a Today email opens even when the panel was on another page', r.outlookReader && r.outlookReader.opened && r.outlookReader.mail === 'c2', r.outlookReader),

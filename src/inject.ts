@@ -54,8 +54,10 @@ export function msStepScript(host: string, username: string, password: string, a
   return `(() => {
     if (location.hostname !== ${JSON.stringify(host)}) return 'other';
     const U = ${JSON.stringify(username)};
-    const vis = (e) => !!e && e.offsetParent !== null;
-    const err = [...document.querySelectorAll('#usernameError, #passwordError, #idTD_Error, .alert-error')].find((e) => vis(e) && (e.innerText || '').trim());
+    // Visible on screen (offsetParent misses fixed-position fields).
+    const vis = (e) => !!e && e.getClientRects().length > 0 && getComputedStyle(e).visibility !== 'hidden';
+    // Microsoft's own page, and ADFS (an organisation's own sign-in page it hands over to).
+    const err = [...document.querySelectorAll('#usernameError, #passwordError, #idTD_Error, .alert-error, #errorText')].find((e) => vis(e) && (e.innerText || '').trim());
     if (err) return 'error';
     const set = (el, v) => {
       el.focus();
@@ -63,7 +65,7 @@ export function msStepScript(host: string, username: string, password: string, a
       el.dispatchEvent(new Event('input', { bubbles: true }));
       el.dispatchEvent(new Event('change', { bubbles: true }));
     };
-    const next = () => { const b = document.querySelector('#idSIButton9, input[type=submit], button[type=submit]'); if (vis(b) && !b.disabled) b.click(); };
+    const next = () => { const b = [...document.querySelectorAll('#idSIButton9, #submitButton, input[type=submit], button[type=submit]')].find((x) => vis(x) && !x.disabled); if (b) b.click(); };
     const pass = [...document.querySelectorAll('input[name="passwd"], input[type="password"]')].find(vis);
     if (pass) {
       if (!${allowPassword}) return 'password-again';
@@ -71,7 +73,7 @@ export function msStepScript(host: string, username: string, password: string, a
       next();
       return 'password';
     }
-    const email = [...document.querySelectorAll('input[name="loginfmt"], input[type="email"]')].find(vis);
+    const email = [...document.querySelectorAll('input[name="loginfmt"], input[type="email"], #userNameInput, input[name="UserName"]')].find(vis);
     if (email) { if (!email.value) set(email, U); next(); return 'email'; }
     const tile = [...document.querySelectorAll('[role="button"], [role="listitem"], .table, .tile')]
       .filter((t) => vis(t) && (t.innerText || '').toLowerCase().includes(U.toLowerCase()))

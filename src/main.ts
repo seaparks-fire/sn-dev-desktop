@@ -337,7 +337,7 @@ function isMsLogin(url: string) {
   try {
     const u = new URL(url);
     const extra = cfg.m365SignInHosts.split(',').map((h) => h.trim().toLowerCase()).filter(Boolean);
-    return (u.protocol === 'https:' && (MS_LOGIN.test(u.hostname) || extra.includes(u.hostname.toLowerCase()))) || (isSmoke() && u.pathname.startsWith('/ms-login'));
+    return (u.protocol === 'https:' && (MS_LOGIN.test(u.hostname) || extra.includes(u.hostname.toLowerCase()))) || (isSmoke() && /^\/(ms-login|adfs\/ls)/.test(u.pathname));
   } catch { return false; }
 }
 const msBusy = new WeakSet<Electron.WebContents>();
@@ -1357,7 +1357,9 @@ async function runSelfTest() {
         const pks = (await bw.passkeys(env.bitwardenItem, env.url).catch(() => [])).filter((p) => rpIdAllowed(p.rpId, site));
         checks.push({ name: 'Passkey', ok: pks.length ? true : null, detail: pks.length ? `For ${pks[0].rpId}, from "${pks[0].itemName}"` : 'None saved for this address (only needed if the instance asks for one)' });
         const found = await bw.refresh(env.bitwardenItem, env.url);
-        checks.push({ name: 'Password', ok: true, detail: found.name === env.bitwardenItem ? `From "${found.name}"` : `From "${found.name}" (saved for this address)` });
+        // A named item that's gone (renamed or deleted) quietly falls back to "saved for this address", which may be another login.
+        const stale = !!env.bitwardenItem && found.name !== env.bitwardenItem;
+        checks.push({ name: 'Password', ok: stale ? null : true, detail: found.name === env.bitwardenItem ? `From "${found.name}"` : stale ? `No Bitwarden item called "${env.bitwardenItem}", so it used "${found.name}" (saved for this address). If that's the wrong login, fix the name in Options › Environments.` : `From "${found.name}" (saved for this address)` });
         authBlocked.delete(env.id);
         tabs.retryLogin(env.id);
         checks.push(...await withSn(env.id, (sn, me) => selfTest(sn, me, { isWorkEnv: env.id === cfg.workEnv, prod: !!env.prod }), { force: true }));

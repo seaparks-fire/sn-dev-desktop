@@ -219,7 +219,13 @@ function start(cb) {
       return send(200, 'text/calendar', ['BEGIN:VCALENDAR', 'VERSION:2.0', 'BEGIN:VEVENT', 'UID:standup-1', `DTSTART:${z(yesterday)}`, `DTEND:${z(new Date(yesterday.getTime() + 15 * 60e3))}`, 'RRULE:FREQ=DAILY', 'SUMMARY:Daily standup', 'LOCATION:Microsoft Teams Meeting', 'END:VEVENT', 'END:VCALENDAR'].join('\r\n'));
     }
     // Like Microsoft's sign-in: one page whose email and password steps swap in place.
-    if (url.pathname === '/test-ms') { log.msBad = url.searchParams.get('mode') === 'bad'; return send(200, 'text/plain', 'ok'); }
+    if (url.pathname === '/test-ms') { log.msBad = url.searchParams.get('mode') === 'bad'; log.msAdfs = url.searchParams.get('mode') === 'adfs'; return send(200, 'text/plain', 'ok'); }
+    // Like ADFS: user name filled from the hint, a fixed-position password box, and a span for a Sign in button.
+    if (url.pathname === '/adfs/ls/') {
+      return send(200, 'text/html', `<!doctype html><title>Sign In</title><form id="loginForm"><input id="userNameInput" name="UserName" value="${(url.searchParams.get('login_hint') || '').replace(/[^\w@.]/g, '')}"><div style="position:fixed;top:120px;left:20px"><input id="passwordInput" name="Password" type="password"></div><span id="submitButton" role="button" tabindex="0">Sign in</span><span id="errorText"></span></form>
+        <script>document.getElementById('submitButton').onclick = async () => { const u = document.getElementById('userNameInput').value, p = document.getElementById('passwordInput').value;
+          await fetch('/ms-attempt?u=' + encodeURIComponent(u) + '&p=' + encodeURIComponent(p)); if (u === 'stephen@act.example' && p === 'mspass') location.href = '/outlook?signedin=1'; else document.getElementById('errorText').textContent = 'Incorrect user ID or password.'; };</script>`);
+    }
     if (url.pathname === '/ms-attempt') { log.msAttempts = (log.msAttempts || 0) + 1; log.msLast = url.searchParams.get('u') + '|' + url.searchParams.get('p'); return send(200, 'text/plain', 'ok'); }
     if (url.pathname === '/ms-log') return send(200, 'application/json', JSON.stringify({ msAttempts: log.msAttempts || 0, msLast: log.msLast || '' }));
     if (url.pathname === '/ms-login') {
@@ -231,7 +237,10 @@ function start(cb) {
           const bad = ${log.msBad ? 'true' : 'false'};
           document.getElementById('idSIButton9').onclick = async () => {
             const u = document.querySelector('[name=loginfmt]').value, p = document.querySelector('[name=passwd]').value;
-            if (document.getElementById('pw').style.display === 'none') { if (u) { document.getElementById('email').style.display = 'none'; document.getElementById('pw').style.display = ''; } return; }
+            if (document.getElementById('pw').style.display === 'none') {
+              if (u && ${log.msAdfs ? 'true' : 'false'}) { location.href = '/adfs/ls/?login_hint=' + encodeURIComponent(u); return; } // federated: hand over to the organisation's page
+              if (u) { document.getElementById('email').style.display = 'none'; document.getElementById('pw').style.display = ''; } return;
+            }
             await fetch('/ms-attempt?u=' + encodeURIComponent(u) + '&p=' + encodeURIComponent(p));
             if (!bad && u === 'stephen@act.example' && p === 'mspass') location.href = '/outlook?signedin=1';
             else document.getElementById('passwordError').style.display = '';

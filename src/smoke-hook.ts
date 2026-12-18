@@ -242,9 +242,16 @@ export async function run(ctx: any) {
     await call('m365:signin'); // the Today button clears the pause
     await wc.loadURL(`${base}/ms-login`);
     const resumed = !!(await until(() => wc.getURL().endsWith('/outlook?signedin=1'), 12000));
+    // Federated: Microsoft hands over to the organisation's ADFS page (an allowed extra sign-in page).
+    await fetch(`${base}/test-ms?mode=adfs`);
+    await call('m365:signin');
+    await wc.loadURL(`${base}/ms-login`);
+    const adfs = !!(await until(() => wc.getURL().endsWith('/outlook?signedin=1'), 15000));
+    const adfsAttempt = (await log()).msLast;
+    await fetch(`${base}/test-ms?mode=ok`);
     await wc.loadURL(`${base}/outlook`);
     await call('panel:close');
-    return { signedIn, okAttempt, paused, triesWhileBad, triesAfterPause, resumed, status: ctx.state.m365Status };
+    return { signedIn, okAttempt, paused, triesWhileBad, triesAfterPause, resumed, adfs, adfsAttempt, status: ctx.state.m365Status };
   });
   // Clicking an alert or a Today row goes to that chat or email.
   // Outlook: a hidden page reads the inbox (even with an email open in the panel) and the Inbox unread count;
