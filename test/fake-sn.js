@@ -30,7 +30,7 @@ const RITM = {
 const QUEUE = [{
   sys_id: v('q1'), number: v('SCTASK0200001'), short_description: v('Unassigned: update footer links'), description: v(''),
   state: v('1', 'Open'), priority: v('4', '4 - Low'), due_date: v(''), sys_updated_on: v('2026-12-10 07:00:00'), sys_updated_by: v('x'),
-  assignment_group: v('g1', 'ServiceNow Dev'),
+  assignment_group: v('g1', 'ServiceNow Dev'), request_item: v('r7', 'RITM0200001'),
 }];
 
 function table(name, q, auth, log) {
@@ -38,14 +38,33 @@ function table(name, q, auth, log) {
   const x = (nm, type, target, set, by, at) => ({ name: v(nm), type: v(type), target_name: v(target), action: v('INSERT_OR_UPDATE'), update_set: v(set, set), sys_updated_by: v(by), sys_updated_on: v(at) });
   switch (name) {
     case 'sc_task': return q.includes('assigned_toISEMPTY') ? QUEUE : [TASK];
-    case 'sc_req_item': return q.includes('assigned_toISEMPTY') ? [] : [RITM];
+    case 'sc_req_item':
+      // The variables' display values, as the Table API gives them for sysparm_fields=variables.<name>.
+      if (q.startsWith('sys_idIN')) return [
+        { sys_id: v('r1'), 'variables.cost_centre': v('From HR profile'), 'variables.editable_by': v('hr_only', 'HR team only'), 'variables.approver': v('6816f79cc0a8016401c5a33be04be441', 'Jane Citizen'), 'variables.urgent': v('true', 'true') },
+        { sys_id: v('r7'), 'variables.page': v('footer', 'Site footer') },
+      ];
+      return q.includes('assigned_toISEMPTY') ? [] : [RITM];
     case 'incident':
       if (q.startsWith('number=')) return [{ sys_id: v('i1') }];
       return q.includes('assigned_toISEMPTY') || log.dropIncident ? [] : [INCIDENT()];
+    // Stored values; the form's display values come from sc_req_item's variables.<name> (below).
     case 'sc_item_option_mtom': return [
-      { request_item: v('r1'), 'sc_item_option.item_option_new.question_text': v('Cost centre'), 'sc_item_option.value': v('From HR profile') },
-      { request_item: v('r1'), 'sc_item_option.item_option_new.question_text': v('Editable by'), 'sc_item_option.value': v('HR team only') },
+      { request_item: v('r1'), 'sc_item_option.item_option_new.question_text': v('Cost centre'), 'sc_item_option.item_option_new.name': v('cost_centre'), 'sc_item_option.value': v('From HR profile') },
+      { request_item: v('r1'), 'sc_item_option.item_option_new.question_text': v('Editable by'), 'sc_item_option.item_option_new.name': v('editable_by'), 'sc_item_option.value': v('hr_only') },
+      { request_item: v('r1'), 'sc_item_option.item_option_new.question_text': v('Approver'), 'sc_item_option.item_option_new.name': v('approver'), 'sc_item_option.value': v('6816f79cc0a8016401c5a33be04be441') },
+      { request_item: v('r1'), 'sc_item_option.item_option_new.question_text': v('Urgent'), 'sc_item_option.item_option_new.name': v('urgent'), 'sc_item_option.value': v('true') },
+      { request_item: v('r7'), 'sc_item_option.item_option_new.question_text': v('Page'), 'sc_item_option.item_option_new.name': v('page'), 'sc_item_option.value': v('footer') },
     ];
+    case 'sc_multi_row_question_answer': return q.includes('r1') ? [
+      { parent_id: v('r1'), row_index: v('a'), 'item_option_new.question_text': v('Name'), value: v('Sam Analyst'), 'variable_set.title': v('Testers') },
+      { parent_id: v('r1'), row_index: v('a'), 'item_option_new.question_text': v('Environment'), value: v('TEST'), 'variable_set.title': v('Testers') },
+      { parent_id: v('r1'), row_index: v('b'), 'item_option_new.question_text': v('Name'), value: v('Pat Caller'), 'variable_set.title': v('Testers') },
+    ] : [];
+    case 'task_sla': return q.includes('t1') ? [{ task: v('t1'), sla: v('s1', 'Resolution 4h'), planned_end_time: v(utc(20 * 60e3)), has_breached: v('false'), stage: v('in_progress', 'In progress') }] : [];
+    case 'sys_user_preference': return [{ name: v('sys_update_set'), value: v(log.usDefault ? 'def1' : 'us1') }, { name: v('apps.current_app'), value: v('sc1') }];
+    case 'sys_scope': return [{ name: v('Allowance HR'), scope: v('x_act_allowance') }];
+    case 'clone_instance': return prod ? [{ 'target_instance.instance_name': v('dev'), 'target_instance.instance_url': v(''), state: v('3', 'Completed'), sys_updated_on: v(utc(-3 * 86400e3)) }] : [];
     case 'sys_journal_field': return [
       { element_id: v('t1'), element: v('work_notes'), value: v('Sam Analyst says: must not be free text.'), sys_created_on: v('2026-12-09 10:00:00'), sys_created_by: v('Sam Analyst') },
       { element_id: v('i1'), element: v('comments'), value: v('Contractors see an empty page.'), sys_created_on: v('2026-12-10 07:00:00'), sys_created_by: v('Pat Caller') },
@@ -53,6 +72,8 @@ function table(name, q, auth, log) {
     case 'sys_attachment': return [{ table_sys_id: v('t1'), file_name: v('requirements_v3.docx') }];
     case 'sys_update_set':
       if (q.startsWith('name=')) return prod ? [] : [{ sys_id: v('us1'), state: v('in progress'), sys_updated_on: v('2026-12-09 00:00:00'), application: v('global', 'Global') }];
+      if (q === 'sys_id=def1') return [{ name: v('Default'), state: v('in progress') }];
+      if (q === 'sys_id=us1') return [{ name: v('STRY0042 Allowance'), state: v('in progress') }];
       return [{ sys_id: v('us1'), name: v('STRY0042 Allowance'), application: v('global', 'Global'), sys_updated_on: v('2026-12-09 00:00:00') }];
     case 'sys_update_xml':
       if (q.startsWith('sys_updated_by=')) return [x('sys_script_include_si1', 'Script Include', 'AllowanceUtils', 'STRY0042 Allowance', 'stephen', '2026-12-10 01:00:00'), x('sys_script_br1', 'Business Rule', 'Set cost centre', 'Default', 'stephen', '2026-12-10 02:00:00')];
@@ -217,6 +238,7 @@ function start(cb) {
           };
         </script>`);
     }
+    if (url.pathname === '/test-us') { log.usDefault = url.searchParams.get('default') === '1'; return send(200, 'text/plain', 'ok'); }
     if (url.pathname === '/test-unread') { log.unread = Number(url.searchParams.get('n')); return send(200, 'text/plain', 'ok'); }
     if (url.pathname === '/test-cal') { log.calNow = url.searchParams.get('now') === '1'; return send(200, 'text/plain', 'ok'); }
     if (url.pathname.startsWith('/l/meetup-join/')) return send(200, 'text/html', page('Meeting lobby', '<h1 id="lobby">Meeting lobby</h1>'));

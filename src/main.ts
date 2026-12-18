@@ -7,8 +7,8 @@ import {
 import { loadConfig, saveConfig, configPath, Config, Env } from './config';
 import { SCHEMA, DEFAULTS, SettingKey, validate, validateEnvs, parseAccelerator, matches, toElectronAccelerator, ShortcutAction, SHORTCUT_ACTIONS } from './settings';
 import { Bitwarden } from './bitwarden';
-import { SnClient, AuthError } from './servicenow';
-import { fetchJobs, fetchQueue, diffJobs, Job } from './work';
+import { SnClient, AuthError, dv, rv } from './servicenow';
+import { fetchJobs, fetchQueue, fetchJobDetails, diffJobs, Job } from './work';
 import { Store, newId, WebAppName } from './store';
 import { plainChromeUA } from './ua';
 import { choosePasskey, makeAssertion, rpIdAllowed } from './passkey';
@@ -82,6 +82,11 @@ const state = {
   calendar: { source: null as null | 'outlook' | 'ics', status: '', updated: null as string | null, signIn: false },
   /** Microsoft 365 sign-in problem to show on Today, if any. */
   m365Status: '',
+  /** Per non-PROD env: the update set and application scope you're in. */
+  envInfo: {} as Record<string, { updateSet: string; updateSetId: string; isDefault: boolean; scope: string; checked: string } | { error: string }>,
+  /** Last completed clone per env (ISO), read from PROD's clone history. */
+  cloned: {} as Record<string, string>,
+  cloneStatus: '',
   inbox: [] as Mail[],
   inboxStatus: '',
   feed: [] as { id: string; app: WebAppName; title: string; body: string; at: string }[],
@@ -737,6 +742,7 @@ async function readInbox() {
 // Meeting reminders, pausing the timer during meetings, ending focus before them. Runs every 20 s.
 const reminded = new Set<string>();
 function meetingTick(now = new Date()) {
+  if (state.section === 'browser') void readEnvInfo(state.env); // keeps the update set / scope chip current (at most once a minute)
   const ms = state.meetings;
   const next = nextMeeting(ms, now);
   if (next && cfg.meetingReminderMinutes > 0) {
@@ -982,13 +988,67 @@ function placeToast() {
   toastView.setBounds({ x: Math.max(0, right - tw), y: Math.max(0, h - th), width: tw, height: th });
 }
 
+// ---------- update set, scope and clones ----------
+
+const envInfoAt = new Map<string, number>();
+/** Your current update set and application scope on a non-PROD env (from your user preferences). At most once a minute. */
+async function readEnvInfo(envId: string, force = false) {
+  const env = envById(envId);
+  if (!env || env.prod || !bw.unlocked || authBlocked.has(env.id)) return;
+  if (!force && Date.now() - (envInfoAt.get(env.id) ?? 0) < 60_000) return;
+  envInfoAt.set(env.id, Date.now());
+  try {
+    state.envInfo[env.id] = await withSn(env.id, async (sn, me) => {
+      const prefs = await sn.table('sys_user_preference', `user.user_name=${me}^nameINsys_update_set,apps.current_app`, ['name', 'value'], 10, 'false');
+      const pref = (n: string) => { const p = prefs.find((x) => rv(x, 'name') === n); return p ? rv(p, 'value') : ''; };
+      const usId = pref('sys_update_set');
+      const scId = pref('apps.current_app');
+      const [us] = usId ? await sn.table('sys_update_set', `sys_id=${usId}`, ['name', 'state'], 1) : [];
+      const [sc] = scId ? await sn.table('sys_scope', `sys_id=${scId}`, ['name', 'scope'], 1) : [];
+      const updateSet = us ? dv(us, 'name') : 'Default';
+      return { updateSet, updateSetId: usId, isDefault: /^default\b/i.test(updateSet), scope: sc ? dv(sc, 'name') : 'Global', checked: new Date().toISOString() };
+    });
+  } catch (e) {
+    state.envInfo[env.id] = { error: (e as Error).message };
+  }
+  push();
+}
+
+let clonesAt = 0;
+/** Recent clones onto each env, from PROD's clone history (needs clone_admin or admin there). Every 6 h. */
+async function readClones(force = false) {
+  const prod = cfg.envs.find((e) => e.prod);
+  if (!prod || !bw.unlocked || (!force && Date.now() - clonesAt < 6 * 3600_000)) return;
+  clonesAt = Date.now();
+  try {
+    const rows = await withSn(prod.id, (sn) => sn.table('clone_instance', 'ORDERBYDESCsys_updated_on', ['target_instance.instance_name', 'target_instance.instance_url', 'state', 'sys_updated_on'], 50));
+    const found: Record<string, string> = {};
+    for (const r of rows) {
+      if (!/complete/i.test(dv(r, 'state'))) continue;
+      const name = rv(r, 'target_instance.instance_name').toLowerCase();
+      let host = '';
+      try { host = new URL(rv(r, 'target_instance.instance_url')).hostname.toLowerCase(); } catch { /* none */ }
+      for (const e of cfg.envs) {
+        if (e.prod || found[e.id]) continue;
+        const eh = new URL(e.url).hostname.toLowerCase();
+        if ((host && host === eh && !isSmoke()) || (name && (name === eh.split('.')[0] || name === e.id.toLowerCase()))) found[e.id] = new Date(rv(r, 'sys_updated_on').replace(' ', 'T') + 'Z').toISOString();
+      }
+    }
+    state.cloned = found;
+    state.cloneStatus = '';
+  } catch (e) {
+    state.cloneStatus = `Couldn't read clone history on ${prod.id} (${(e as Error).message}). It needs the clone_admin or admin role there; the dates you enter below still work.`;
+  }
+  push();
+}
+
 async function show(section: Section, envId?: string) {
   if (envId && envById(envId)) state.env = envId;
   if (isWebApp(section) && store.data.panel.open && store.data.panel.app === section) {
     store.data.panel = { ...store.data.panel, open: false };
   }
   state.section = section;
-  if (section === 'browser') await tabs.ensure(state.env);
+  if (section === 'browser') { await tabs.ensure(state.env); void readEnvInfo(state.env); }
   if (isWebApp(section)) { appView(section); if (!titleCounts.has(section)) unread[section] = 0; }
   layout();
   push();
@@ -1091,6 +1151,7 @@ async function sync() {
   if (!bw.unlocked) { state.syncError = 'Unlock Bitwarden to sync'; return push(); }
   state.syncing = true;
   push();
+  void readClones();
   try {
     await withSn(cfg.workEnv, async (sn, me, env) => {
       const next = await fetchJobs(sn, state.jobs, cfg.notesPerJob);
@@ -1105,7 +1166,12 @@ async function sync() {
       if (cfg.notifyDue) dueAlerts(next);
       if (cfg.showGroupQueue) {
         try {
-          state.queue = await fetchQueue(sn);
+          // Keep details already loaded for queue jobs that haven't changed since.
+          const before = new Map(state.queue.map((j) => [j.sysId, j]));
+          state.queue = (await fetchQueue(sn)).map((j) => {
+            const p = before.get(j.sysId);
+            return p?.detailsLoaded && p.updatedOn === j.updatedOn ? { ...j, vars: p.vars, mrvs: p.mrvs, notes: p.notes, attachments: p.attachments, slas: p.slas, detailsLoaded: true } : j;
+          });
           state.queueError = null;
         } catch (e) {
           if (e instanceof AuthError) throw e;
@@ -1157,6 +1223,18 @@ function dueAlerts(jobs: Job[]) {
     store.data.alerted[key] = true;
     const label = st === 'overdue' ? 'Overdue' : st === 'today' ? 'Due today' : `Due within ${cfg.dueSoonHours} h`;
     notify('jobs', `${label}: ${j.number}`, j.shortDescription, () => openJob(j.sysId));
+  }
+  // SLAs: one heads-up before a breach, one when it breaches.
+  for (const j of jobs) {
+    const s = (j.slas ?? []).find((x) => !x.paused);
+    if (!s || !s.due) continue;
+    const left = (new Date(s.due.replace(' ', 'T') + 'Z').getTime() - now.getTime()) / 60000;
+    const kind = s.breached || left <= 0 ? 'slabreach' : left <= cfg.slaWarnMinutes ? 'slasoon' : null;
+    if (!kind) continue;
+    const key = `${j.sysId}-${kind}:x:${dayKey(now)}`;
+    if (store.data.alerted[key]) continue;
+    store.data.alerted[key] = true;
+    notify('jobs', kind === 'slabreach' ? `SLA breached: ${j.number}` : `SLA due in ${Math.max(1, Math.round(left))} min: ${j.number}`, `${s.name} · ${j.shortDescription}`, () => openJob(j.sysId));
   }
   const cutoff = dayKey(new Date(Date.now() - 7 * 86400_000));
   for (const k of Object.keys(store.data.alerted)) if (k.split(':')[2] < cutoff) delete store.data.alerted[k];
@@ -1786,6 +1864,16 @@ function registerIpc() {
 
   // My work
   handle('work:sync', () => sync());
+  handle('env:info', (envId: string) => readEnvInfo(String(envId), true));
+  handle('clone:dismiss', (envId: string, date: string) => { (store.data.cloneDismissed ??= {})[envId] = date; saveSoon(); push(); });
+  handle('clones:read', () => readClones(true));
+  // A group queue job's details, loaded when you open it.
+  handle('work:details', async (sysId: string) => {
+    const j = state.queue.find((x) => x.sysId === sysId);
+    if (!j || j.detailsLoaded) return;
+    await withSn(cfg.workEnv, (sn) => fetchJobDetails(sn, j, cfg.notesPerJob));
+    push();
+  });
   handle('work:open', async (sysId: string, envId: string) => {
     const job = allJobs().find((j) => j.sysId === sysId);
     const env = envById(envId);

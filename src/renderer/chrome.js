@@ -154,6 +154,8 @@ function header() {
         style: `border-bottom-color:${e.id === S.env ? e.color : 'transparent'}`, onclick: () => api.call('show', 'browser', e.id),
       }, h('span', { class: 'dot', style: `background:${e.color}` }), e.id, e.prod ? h('span', { class: 'pill p2 tiny' }, 'PROD') : null))),
       h('div', { class: 'end' },
+        envInfoChip(),
+        cloneChip(),
         S.extId
           ? h('button', { class: 'meta', title: `${S.ext}: popup and settings`, 'aria-label': 'SN Utils menu', onclick: (e) => {
             const r = e.currentTarget.getBoundingClientRect();
@@ -177,6 +179,34 @@ function header() {
   return [h('h1', {}, S.section === 'code' ? 'Dev tools' : SECTION_NAMES[S.section] || ''), h('div', { class: 'end' },
     h('button', { class: 'ghost', onclick: openPalette, title: 'Jump to anything' }, 'Search or run a command… ', h('kbd', {}, S.cfg.shortcuts.palette || '')),
     ...appButtons())];
+}
+
+/** Update set and scope on this env; amber in Default. Click: open the update set (or re-check). */
+function envInfoChip() {
+  const env = S.cfg.envs.find((e) => e.id === S.env);
+  const i = S.envInfo && S.envInfo[S.env];
+  if (!env || env.prod || !i) return null;
+  if (i.error) return h('button', { class: 'meta', title: i.error, onclick: () => api.call('env:info', S.env) }, 'Update set: ?');
+  return h('button', {
+    class: 'meta usinfo' + (i.isDefault ? ' warnbtn' : ''),
+    title: (i.isDefault ? 'You\'re in the Default update set: changes made now won\'t travel. ' : '') + 'Click to open the update set. Checked ' + new Date(i.checked).toLocaleTimeString('en-AU', { hour: 'numeric', minute: '2-digit' }),
+    onclick: () => (i.updateSetId ? api.call('env:open', S.env, `/sys_update_set.do?sys_id=${i.updateSetId}`) : api.call('env:info', S.env)),
+  }, h('span', { class: 'ellip' }, i.updateSet), h('span', { class: 'muted' }, ' · '), h('span', { class: 'ellip' }, i.scope));
+}
+
+/** "Cloned 3 days ago": data and in-progress config there may have been reset. Dismissible per clone. */
+function cloneChip() {
+  const env = S.cfg.envs.find((e) => e.id === S.env);
+  if (!env || env.prod) return null;
+  const manual = (S.store.clones[env.id] || {}).last;
+  const auto = (S.cloned || {})[env.id];
+  const when = [auto, manual && new Date(manual).toISOString()].filter(Boolean).sort().pop();
+  if (!when) return null;
+  const days = Math.floor((Date.now() - new Date(when)) / 86400000);
+  if (days < 0 || days > S.cfg.cloneWarnDays || (S.store.cloneDismissed || {})[env.id] === when) return null;
+  return h('span', { class: 'clonechip', title: `${env.id} was cloned from PROD on ${new Date(when).toLocaleDateString('en-AU')}: data and in-progress config may have been reset.` },
+    days === 0 ? 'Cloned today' : `Cloned ${days} day${days === 1 ? '' : 's'} ago`,
+    h('button', { class: 'icon', 'aria-label': 'Dismiss clone warning', onclick: () => api.call('clone:dismiss', env.id, when) }, ic('close')));
 }
 
 /** Outlook, Teams and Claude, top right on every page: one click slides the app out, again to close. */

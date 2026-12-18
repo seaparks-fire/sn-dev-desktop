@@ -224,7 +224,9 @@ const TOOLS = {
 
   clones() {
     return [
-      h('p', { class: 'muted' }, 'Record clone dates from the clone notice emails. Today warns you 14 days ahead so you can export in-progress update sets first.'),
+      h('p', { class: 'muted' }, 'Recent clones are read from PROD\'s clone history and shown on that environment\'s tab bar. You can also record dates from the clone notice emails; Today warns you 14 days ahead so you can export in-progress update sets first.'),
+      S.cloneStatus ? h('p', { class: 'error' }, S.cloneStatus) : null,
+      Object.keys(S.cloned || {}).length ? h('p', { class: 'muted' }, 'From clone history: ' + Object.entries(S.cloned).map(([k, d]) => `${k} ${new Date(d).toLocaleDateString('en-AU')}`).join(' · ')) : null,
       h('div', { class: 'hits' }, ...nonProd().map((e) => {
         const c = S.store.clones[e.id] || {};
         const next = h('input', { type: 'date', value: c.next || '', 'aria-label': `${e.id} next clone` });

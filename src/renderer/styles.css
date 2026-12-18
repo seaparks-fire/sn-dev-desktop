@@ -343,3 +343,10 @@ body.no-time .timeonly { display: none !important; }
 @media (max-width: 1100px) { .appbtn .appname { display: none; } }
 .toolh .pin { vertical-align: middle; }
 .meetingnext.next { opacity: .85; }
+.mrvs { margin: 8px 0; }
+.mrvs table.jobs th, .mrvs table.jobs td { padding: 4px 8px; font-size: 12px; }
+.pill.sla { white-space: nowrap; }
+.usinfo { max-width: 340px; display: inline-flex; align-items: center; gap: 2px; }
+.usinfo .ellip { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 160px; }
+.clonechip { display: inline-flex; align-items: center; gap: 4px; padding: 2px 4px 2px 10px; border-radius: 999px; background: var(--warn-bg, rgba(240,180,40,.15)); color: var(--warn, #e0a800); font-size: 12px; white-space: nowrap; }
+.clonechip button.icon { min-height: 22px; padding: 0 4px; }

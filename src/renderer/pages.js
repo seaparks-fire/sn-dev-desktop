@@ -343,14 +343,29 @@ PAGES.work = function () {
         h('td', {}, h('button', { class: 'link', onclick: () => { UI.selectedJob = j.sysId; render(true); } }, j.number), S.store.notes[j.sysId] ? h('span', { class: 'muted', title: 'Has your notes' }, ' ✎') : null),
         h('td', { class: 'desc' }, h('div', { class: 'clamp2', title: j.shortDescription }, j.shortDescription), h('div', { class: 'muted tiny' }, j.state)),
         h('td', {}, h('span', { class: prioClass(j.priority) }, j.priority)),
-        h('td', {}, fmtWhen(j.due), ds ? h('div', {}, h('span', { class: 'pill p2' }, DUE_LABEL[ds])) : null));
+        h('td', {}, fmtWhen(j.due), ds ? h('div', {}, h('span', { class: 'pill p2' }, DUE_LABEL[ds])) : null, slaPill(j) ? h('div', {}, slaPill(j)) : null));
     })));
 
   return [toolbar, h('div', { class: 'split' }, h('div', { class: 'list' }, table), job ? h('div', { class: 'detail' }, jobDetail(job)) : null)];
 };
 
 let noteTimer = null;
+/** "SLA 3h 20m left" / "SLA breached": soonest active SLA on a job, or null. */
+function slaPill(j) {
+  const s = (j.slas || []).find((x) => !x.paused) || (j.slas || [])[0];
+  if (!s || !s.due) return null;
+  const left = Math.round((new Date(s.due.replace(' ', 'T') + 'Z') - Date.now()) / 60000);
+  const text = s.breached || left <= 0 ? 'SLA breached' : s.paused ? 'SLA paused' : `SLA ${left >= 60 ? `${Math.floor(left / 60)}h ${left % 60}m` : `${left}m`} left`;
+  const cls = s.breached || left <= 0 ? 'p1' : left <= (S.cfg.slaWarnMinutes || 30) ? 'p2' : '';
+  return h('span', { class: 'pill tiny sla ' + cls, title: `${s.name}: due ${fmtWhen(s.due)}` }, text);
+}
+
 function jobDetail(j) {
+  // Group queue jobs load their details when opened.
+  if (UI.workFilter === 'queue' && !j.detailsLoaded && UI.loadingDetails !== j.sysId) {
+    UI.loadingDetails = j.sysId;
+    act(() => api.call('work:details', j.sysId)).finally(() => { UI.loadingDetails = null; });
+  }
   const r = running();
   const ta = h('textarea', { rows: 5, 'aria-label': `Notes for ${j.number}`, placeholder: 'Decisions, sys_ids, test steps… (private, kept after the job closes)', oninput: () => {
     clearTimeout(noteTimer);
@@ -372,7 +387,12 @@ function jobDetail(j) {
       h('button', { class: 'claude', 'aria-haspopup': 'menu', onclick: () => api.call('job:menu', 'claude', j.sysId), title: 'Analyse, draft test steps or draft an update' }, 'Claude ▾')),
     j.description ? h('div', { class: 'note' }, j.description) : null,
     h('div', { class: 'section-label' }, j.table !== 'incident' ? 'Requirements (catalog variables)' : 'Details'),
-    j.vars.length ? h('dl', { class: 'kv' }, ...j.vars.flatMap((v) => [h('dt', {}, v.label), h('dd', {}, v.value)])) : h('div', { class: 'muted' }, 'None'),
+    UI.workFilter === 'queue' && !j.detailsLoaded ? h('div', { class: 'muted' }, 'Loading…')
+      : j.vars.length ? h('dl', { class: 'kv' }, ...j.vars.flatMap((v) => [h('dt', {}, v.label), h('dd', {}, v.value)])) : h('div', { class: 'muted' }, 'None'),
+    ...(j.mrvs || []).map((t) => h('div', { class: 'mrvs' }, h('div', { class: 'muted tiny' }, `${t.title} · ${plural(t.rows.length, 'row')}`),
+      h('table', { class: 'jobs' }, h('thead', {}, h('tr', {}, ...t.columns.map((c) => h('th', { scope: 'col' }, c)))),
+        h('tbody', {}, ...t.rows.slice(0, 25).map((r) => h('tr', {}, ...r.map((c) => h('td', {}, c)))))),
+      t.rows.length > 25 ? h('div', { class: 'muted tiny' }, `…and ${t.rows.length - 25} more rows`) : null)),
     h('div', { class: 'section-label' }, 'Latest notes'),
     j.notes.length ? j.notes.slice(0, 5).map((n) => h('div', { class: 'note' }, h('div', { class: 'muted' }, `${n.by} · ${n.on} · ${n.type === 'work_notes' ? 'work note' : 'comment'}`), n.text)) : h('div', { class: 'muted' }, 'None'),
     j.notes.length > 5 ? h('details', {}, h('summary', { class: 'muted' }, `${j.notes.length - 5} older`), j.notes.slice(5).map((n) => h('div', { class: 'note' }, h('div', { class: 'muted' }, `${n.by} · ${n.on}`), n.text))) : null,

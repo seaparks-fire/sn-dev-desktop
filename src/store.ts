@@ -38,6 +38,8 @@ export interface Data {
   /** Dev tools pinned to the sidebar, in order. */
   pinnedTools: string[];
   /** Where the meeting window was last. */
+  /** Clone warnings you've dismissed: env -> the clone date dismissed. */
+  cloneDismissed?: Record<string, string>;
   meetingBounds?: { x: number; y: number; width: number; height: number };
   session: Session;
   bookmarksBar: boolean;

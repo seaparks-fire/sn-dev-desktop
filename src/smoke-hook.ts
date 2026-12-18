@@ -112,6 +112,7 @@ export async function run(ctx: any) {
 
   // ----- 401 guard -----
   await step('authGuard', async () => {
+    ctx.authBlocked.delete('TEST'); // viewing TEST may already have tried (the update set chip) and paused it: start clean
     const first = await tryCall('tools:changes', 'TEST', 7);
     const second = await tryCall('tools:changes', 'TEST', 7);
     return { first: first.error, second: second.error, blocked: ctx.authBlocked.has('TEST') };
@@ -769,6 +770,45 @@ export async function run(ctx: any) {
     await call('settings:set', 'timeTracking', true);
     return { navText, headerApps, openedByHeader, closedByHeader, codeInTools, envChoices, pinnedOrder, openedPinned, allEnvs,
       timerButton: /▶ Timer/.test(workText), timerCardShown, weekTimesheet: /Week timesheet/.test(todayText) };
+  });
+  // ServiceNow data: variable display values and multi-row sets, SLAs, group queue details on open,
+  // update set + scope chip (amber in Default), clone warning from PROD's clone history.
+  await step('snData', async () => {
+    await call('work:sync');
+    await until(() => !ctx.state.syncing, 15000);
+    const t1 = ctx.state.jobs.find((j: any) => j.sysId === 't1');
+    const vars = Object.fromEntries((t1?.vars || []).map((v: any) => [v.label, v.value]));
+    const mrvs = t1?.mrvs?.[0];
+    const sla = t1?.slas?.[0];
+    const slaAlerted = Object.keys(ctx.store.data.alerted).some((k) => k.startsWith('t1-slasoon'));
+    await call('settings:set', 'showGroupQueue', true);
+    await call('work:sync');
+    await until(() => !ctx.state.syncing && ctx.state.queue.length, 15000);
+    const q1 = ctx.state.queue.find((j: any) => j.sysId === 'q1');
+    const before = !!q1?.detailsLoaded;
+    await call('work:details', 'q1');
+    const q1After = ctx.state.queue.find((j: any) => j.sysId === 'q1');
+    const queueVars = (q1After?.vars || []).map((v: any) => `${v.label}=${v.value}`);
+    await call('show', 'browser', 'DEV');
+    await call('env:info', 'DEV');
+    const info = ctx.state.envInfo.DEV;
+    await sleep(200);
+    const chip = await ui(`document.querySelector('.usinfo')?.textContent || ''`);
+    await fetch(`${base}/test-us?default=1`);
+    await call('env:info', 'DEV');
+    await sleep(200);
+    const amber = await ui(`!!document.querySelector('.usinfo.warnbtn')`);
+    await fetch(`${base}/test-us?default=0`);
+    await call('env:info', 'DEV');
+    await call('clones:read');
+    const cloned = ctx.state.cloned;
+    await sleep(200);
+    const cloneChip = await ui(`document.querySelector('.clonechip')?.textContent || ''`);
+    await ui(`document.querySelector('.clonechip button')?.click()`);
+    await sleep(300);
+    const dismissed = !(await ui(`!!document.querySelector('.clonechip')`));
+    await call('show', 'browser', 'DEV');
+    return { vars, mrvs, sla, slaAlerted, before, queueVars, info, chip, amber, cloned, cloneChip, dismissed };
   });
   await step('extTabs', async () => {
     const { webContents } = await import('electron');

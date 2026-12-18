@@ -108,6 +108,10 @@ export const DEFAULTS = {
   focusMinutes: 25,
   /** Job timers and timesheets. Off: no timer anywhere (Focus still works, as a countdown). */
   timeTracking: false,
+  /** Heads-up this long before a job's SLA breaches. */
+  slaWarnMinutes: 30,
+  /** Warn on an env's tab bar for this many days after it was cloned. */
+  cloneWarnDays: 14,
   /** Also list Outlook, Teams and Claude in the sidebar (they're always in the header). */
   sidebarApps: false,
   focusLongMinutes: 50,
@@ -244,6 +248,7 @@ export const SCHEMA: { id: string; title: string; items: SettingDef[] }[] = [
     { key: 'notifyDue', label: 'Notify: due soon or overdue', type: 'bool' },
     { key: 'dueSoonHours', label: '"Due soon" means within', type: 'number', min: 1, max: 168, unit: 'hours' },
     { key: 'notesPerJob', label: 'Notes to fetch per job', type: 'number', min: 1, max: 50 },
+    { key: 'slaWarnMinutes', label: 'Warn before an SLA breaches', type: 'number', min: 0, max: 480, step: 5, unit: 'min', help: '0 turns the heads-up off (you still hear about a breach).' },
   ] },
   { id: 'today', title: 'Today', items: [
     { key: 'focusLimit', label: 'Focus items', type: 'number', min: 1, max: 10 },

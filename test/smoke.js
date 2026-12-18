@@ -46,7 +46,8 @@ fakeSn.start((server, base, log) => {
     let r;
     try { r = JSON.parse(fs.readFileSync(path.join(out, 'results.json'), 'utf8')); } catch { console.error('No results: the app crashed or hung.'); process.exit(1); }
     if (process.env.SNDD_VERBOSE) console.log(JSON.stringify(r, null, 2));
-    const journalCalls = log.api.filter((a) => a.table === 'sys_journal_field').length;
+    // Opening a group queue ticket (q1) loads its own details on purpose: not part of a sync.
+    const journalCalls = log.api.filter((a) => a.table === 'sys_journal_field' && !/q1/.test(a.query)).length;
     // Start my day (near the end) is a fresh, deliberate try, so only count automatic attempts before it.
     const testLogins = log.logins.filter((l) => l.env === 'test' && (!r.startDay || !r.startDay.at || l.at < r.startDay.at)).length;
     const ok = (name, cond, detail) => ({ name, ok: !!cond, detail });
@@ -54,7 +55,7 @@ fakeSn.start((server, base, log) => {
       ok('wrong master password rejected', /Invalid master password/.test(r.wrongPassword), r.wrongPassword),
       ok('unlock: type the master password, press Enter', r.unlock && r.unlock.unlockedByEnter && r.unlock.dialogClosed, r.unlock),
       ok('sync: tasks, incidents and requested items assigned to you, no error', r.sync && !r.sync.error && r.sync.jobs.length === 3 && r.sync.jobs[2].number === 'RITM6253911', r.sync),
-      ok('sync: variables, notes, attachments matched to the right job', r.sync && r.sync.jobs[0].vars === 2 && r.sync.jobs[0].notes === 1 && r.sync.jobs[0].atts[0] === 'requirements_v3.docx' && r.sync.jobs[1].notes === 1 && r.sync.jobs[1].atts.length === 0, r.sync),
+      ok('sync: variables, notes, attachments matched to the right job', r.sync && r.sync.jobs[0].vars === 4 /* Cost centre, Editable by, Approver, Urgent */ && r.sync.jobs[0].notes === 1 && r.sync.jobs[0].atts[0] === 'requirements_v3.docx' && r.sync.jobs[1].notes === 1 && r.sync.jobs[1].atts.length === 0, r.sync),
       ok('sync details batched (1 journal query per sync)', journalCalls <= 2, `${journalCalls} journal queries over 2 syncs`),
       ok('sync uses PROD creds only', log.api.filter((a) => ['sc_task', 'incident'].includes(a.table) && a.query.includes('assigned_to')).every((a) => a.user === 'stephen:prodpass')),
       ok('DEV auto-login', typeof r.devLogin === 'string' && r.devLogin.endsWith('/dev/home'), r.devLogin),
@@ -62,7 +63,7 @@ fakeSn.start((server, base, log) => {
       ok('navigation to another site is blocked and sent to the browser', r.navLock && r.navLock.stayed && r.navLock.external, r.navLock),
       ok('failed login pauses auto-login after one attempt', r.loginFailurePauses && r.loginFailurePauses.paused && testLogins === 1, `${testLogins} attempts`),
       ok('PROD save guard installed', r.prodGuard === true),
-      ok('401 pauses REST for that env (no repeat hits)', r.authGuard && /401/.test(r.authGuard.first) && /paused/.test(r.authGuard.second) && r.authGuard.blocked && log.unauthorised === 2, { ...r.authGuard, hits: log.unauthorised }), // 1 from this check + 1 deliberate retry by the self-test later
+      ok('401 pauses REST for that env (no repeat hits)', r.authGuard && /401/.test(r.authGuard.first) && /paused/.test(r.authGuard.second) && r.authGuard.blocked && log.unauthorised >= 2 && log.unauthorised <= 3 /* this check, the self-test's deliberate retry, and maybe the update set chip's one try */, { ...r.authGuard, hits: log.unauthorised }), // 1 from this check + 1 deliberate retry by the self-test later
       ok('tabs: group, pin first, reorder, close, reopen', r.tabs && r.tabs.grouped === 2 && r.tabs.order === 'acb' && r.tabs.afterReopen === r.tabs.afterClose + 1 && r.tabs.pinnedFirst, r.tabs),
       ok('address bar: table.list, ticket number, sys_id', r.address && r.address.list && r.address.num && r.address.sys, r.address),
       ok('bookmarks: added once, edited, every-env', JSON.stringify(r.bookmarks) === '["My scripts|*|Dev|true"]', r.bookmarks),
@@ -146,6 +147,12 @@ fakeSn.start((server, base, log) => {
       ok('code search is a Dev tool with an environment dropdown (incl. All); All searches every env', r.sidebarHeader && r.sidebarHeader.codeInTools === 'Code search' && r.sidebarHeader.envChoices.includes('ALL') && r.sidebarHeader.envChoices.includes('PROD') && r.sidebarHeader.allEnvs.length >= 2, r.sidebarHeader),
       ok('tools pin to the sidebar, reorder, and open from there', r.sidebarHeader && JSON.stringify(r.sidebarHeader.pinnedOrder) === JSON.stringify(['Log tail', 'Code search']) && r.sidebarHeader.openedPinned, r.sidebarHeader),
       ok('time tracking off: no timer card, timer button or week timesheet', r.sidebarHeader && !r.sidebarHeader.timerButton && !r.sidebarHeader.timerCardShown && !r.sidebarHeader.weekTimesheet, r.sidebarHeader),
+      ok('variables show display values (choice label, reference name, Yes for a checkbox), plain text unchanged', r.snData && r.snData.vars['Editable by'] === 'HR team only' && r.snData.vars['Approver'] === 'Jane Citizen' && r.snData.vars['Urgent'] === 'Yes' && r.snData.vars['Cost centre'] === 'From HR profile', r.snData && r.snData.vars),
+      ok('multi-row variable sets show as a table', r.snData && r.snData.mrvs && r.snData.mrvs.title === 'Testers' && r.snData.mrvs.rows.length === 2 && r.snData.mrvs.columns.join() === 'Name,Environment', r.snData && r.snData.mrvs),
+      ok('SLA on a job, with a heads-up before it breaches', r.snData && r.snData.sla && r.snData.sla.name === 'Resolution 4h' && r.snData.slaAlerted, r.snData && r.snData.sla),
+      ok('group queue: details load when you open a ticket (variables via its RITM)', r.snData && !r.snData.before && r.snData.queueVars.includes('Page=Site footer'), r.snData && r.snData.queueVars),
+      ok('update set + scope chip on the env tab bar; amber in Default', r.snData && r.snData.info && r.snData.info.updateSet === 'STRY0042 Allowance' && r.snData.info.scope === 'Allowance HR' && /STRY0042 Allowance.*Allowance HR/.test(r.snData.chip) && r.snData.amber, r.snData && { info: r.snData.info, chip: r.snData.chip, amber: r.snData.amber }),
+      ok('clone warning from PROD clone history on that env, dismissible', r.snData && r.snData.cloned && r.snData.cloned.DEV && /Cloned 3 days ago/.test(r.snData.cloneChip) && r.snData.dismissed, r.snData && { cloned: r.snData.cloned, chip: r.snData.cloneChip, dismissed: r.snData.dismissed }),
       ok('SN Utils-style extension: chrome.tabs.create opens an app tab in the same env, made active', r.extTabs && r.extTabs.contentScript === 'content-script-ran' && r.extTabs.opened && r.extTabs.openedActive, r.extTabs),
       ok('extension tabs may visit snutils.com; normal tabs may not; only the env\'s own extension pages open', r.extTabs && r.extTabs.hosts.extTabSnutils && !r.extTabs.hosts.extTabOther && !r.extTabs.hosts.normalTabSnutils && r.extTabs.hosts.ownExtPage && !r.extTabs.hosts.otherExtPage, r.extTabs && r.extTabs.hosts),
       ok('unloading an idle tab keeps it; chrome.tabs.remove closes it', r.extTabs && r.extTabs.keptAfterUnload && r.extTabs.closedByExt, r.extTabs),
