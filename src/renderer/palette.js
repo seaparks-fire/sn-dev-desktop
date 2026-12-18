@@ -59,6 +59,8 @@ function paletteItems(raw) {
   cmd(S.bw.unlocked ? 'Lock Bitwarden' : 'Unlock Bitwarden', () => (S.bw.unlocked ? api.call('bw:lock') : openUnlock()), 'vault password');
   cmd('Copy standup', async () => api.call('copy', await api.call('text', 'standup')), 'summary yesterday');
   cmd('Copy end-of-day wrap', async () => api.call('copy', await api.call('text', 'wrap')), 'summary');
+  cmd('History', () => api.call('show', 'history'), 'visited pages');
+  cmd('Split view', () => api.call('show', 'browser').then(() => api.call('tabs:split')), 'side by side');
   if (S.cfg.timeTracking) cmd('Copy week timesheet', async () => api.call('copy', await api.call('text', 'week')), 'time hours');
   if (S.cfg.timeTracking) cmd('Stop timer', () => api.call('timer:stop'), 'time');
   cmd('Refresh meetings', () => api.call('cal:refresh'), 'calendar');

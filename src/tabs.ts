@@ -45,6 +45,12 @@ interface Deps {
   bookmark: (envId: string, url: string, title: string) => void;
   /** Show this env's browser (an extension opened or picked one of its tabs). */
   reveal: (envId: string) => Promise<void>;
+  /** Where the page area is now, so a new view starts the right size (not 0×0). */
+  pageBounds: () => Electron.Rectangle;
+  /** Is this view on screen right now? */
+  isShown: (view: WebContentsView) => boolean;
+  /** Lay the views out again (after a redraw nudge, or a split change). */
+  relayout: () => void;
   openInEnv: (envId: string, url: string) => void;
   matchShortcut: (input: Electron.Input) => string | null;
   onMouseDown: (wc: Electron.WebContents) => void;
@@ -77,6 +83,10 @@ const LOGIN_PATH = /login|multifactor|mfa|auth|verify/i;
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
 const isLoginPage = (url: string) => /\/(login\.do|login_redirect\.do|login_with_sso\.do|logout\.do|login-submit)\b/i.test(url);
+/** "SCTASK0104821 | Catalog Task | ServiceNow" → "SCTASK0104821 | Catalog Task". */
+export function cleanTitle(t: string) {
+  return t.replace(/\s*[|\-–]\s*ServiceNow\s*$/i, '').trim();
+}
 // Any step of signing in (MFA included): not somewhere to remember, and not a sign that you're signed in yet.
 const signingIn = (url: string) => { try { return isLoginPage(url) || LOGIN_PATH.test(new URL(url).pathname) || /session_timeout/i.test(url); } catch { return false; } };
 
@@ -101,6 +111,10 @@ export class EnvTabs {
   extIds = new Map<string, string>();
   /** Tabs opened by SN Utils (or from its pages). */
   private extTabs = new Set<string>();
+  /** Split view per env: [left, right] tab ids. */
+  private split = new Map<string, [string, string]>();
+  /** How many times a page was nudged to redraw (for the tests). */
+  repaints = 0;
 
   constructor(private d: Deps) {}
 
@@ -154,6 +168,31 @@ export class EnvTabs {
     return this.activeTab(envId)?.view ?? undefined;
   }
 
+  /** The two views side by side, if the env's active tab is in its split pair (both loaded). */
+  splitViews(envId: string): [WebContentsView, WebContentsView] | null {
+    const pair = this.split.get(envId);
+    if (!pair || !pair.includes(this.active.get(envId) ?? '')) return null;
+    const [a, b] = pair.map((id) => this.byId(id)?.view);
+    return a && b ? [a, b] : null;
+  }
+
+  isSplit(envId: string) {
+    return !!this.split.get(envId);
+  }
+
+  /** Split: the active tab beside another (the given one, else the last one you used, else a new tab). Again: back to one. */
+  async toggleSplit(envId: string, withTabId?: string) {
+    if (this.split.has(envId) && !withTabId) { this.split.delete(envId); this.d.relayout(); return; }
+    const cur = this.activeTab(envId);
+    if (!cur) return;
+    let other = withTabId ? this.byId(withTabId) : this.forEnv(envId).filter((t) => t.id !== cur.id).sort((a, b) => b.lastUsed - a.lastUsed)[0];
+    if (!other || other.id === cur.id) other = await this.newTab(envId, undefined, { after: cur.id, background: true });
+    this.split.set(envId, [cur.id, other.id]);
+    await this.load(other);
+    await this.load(cur);
+    this.d.relayout();
+  }
+
   views(): WebContentsView[] {
     return this.tabs.map((t) => t.view).filter((v): v is WebContentsView => !!v);
   }
@@ -168,6 +207,7 @@ export class EnvTabs {
     return {
       tabs: this.forEnv(envId).map((t) => ({ id: t.id, title: t.title, url: t.url, active: tab?.id === t.id, unloaded: !t.view, groupId: t.groupId ?? null, pinned: !!t.pinned, loading: t.loading })),
       groups: this.groups.filter((g) => g.env === envId).map((g) => ({ ...g, hex: GROUP_COLORS[g.color] ?? g.color })),
+      split: this.isSplit(envId),
       url: tab?.url ?? '',
       canBack: !!wc?.navigationHistory.canGoBack(),
       canForward: !!wc?.navigationHistory.canGoForward(),
@@ -241,6 +281,7 @@ export class EnvTabs {
     this.closed = this.closed.slice(-25);
     this.destroyView(t);
     this.extTabs.delete(t.id);
+    if (this.split.get(t.env)?.includes(t.id)) this.split.delete(t.env);
     this.tabs = this.tabs.filter((x) => x !== t);
     if (this.active.get(t.env) === t.id) {
       const rest = this.forEnv(t.env);
@@ -587,8 +628,8 @@ export class EnvTabs {
     });
     wc.on('before-mouse-event', (_e, i) => { if (i.type === 'mouseDown') this.d.onMouseDown(wc); });
     wc.on('page-title-updated', (_e, title) => {
-      tab.title = title || env.id;
-      this.d.onHistory({ env: env.id, url: wc.getURL(), title: tab.title, at: new Date().toISOString() });
+      tab.title = cleanTitle(title) || env.id;
+      if (!signingIn(wc.getURL())) this.d.onHistory({ env: env.id, url: wc.getURL(), title: tab.title, at: new Date().toISOString() });
       this.d.push();
     });
     wc.on('did-start-loading', () => { tab.loading = true; this.d.push(); });
@@ -616,6 +657,23 @@ export class EnvTabs {
         for (const f of wc.mainFrame.framesInSubtree) f.executeJavaScript(PROD_GUARD).catch(() => undefined);
       });
     }
+    // A whole new page (e.g. native UI → portal) can be handed a fresh frame that Electron doesn't draw until the
+    // view is hidden and shown again. When the visible tab finishes a full load: redraw, and nudge its size.
+    const repaint = (nudge: boolean) => {
+      if (!tab.view || wc.isDestroyed() || !this.d.isShown(tab.view)) return;
+      wc.invalidate();
+      if (!nudge) return;
+      const b = tab.view.getBounds();
+      if (b.width > 2) { tab.view.setBounds({ ...b, width: b.width - 1 }); setTimeout(() => this.d.relayout(), 16); }
+      this.repaints++;
+    };
+    wc.on('did-navigate', () => repaint(false));
+    wc.on('did-finish-load', () => repaint(true));
+    wc.on('focus', () => {
+      // In split view, the pane you click becomes the active tab (address bar, shortcuts).
+      if (this.split.get(env.id)?.includes(tab.id) && this.active.get(env.id) !== tab.id) { this.active.set(env.id, tab.id); this.d.push(); }
+    });
+    view.setBounds(this.d.pageBounds()); // the right size from the start, not 0×0
     this.d.win.contentView.addChildView(view);
     view.setVisible(false);
     if (tab.zoom) wc.setZoomLevel(tab.zoom);
@@ -667,6 +725,7 @@ export class EnvTabs {
     const items: MenuItemConstructorOptions[] = [
       { label: 'New tab to the right', click: () => void this.newTab(t.env, undefined, { after: t.id }).then(() => this.d.push()) },
       { label: 'Duplicate', click: () => void this.duplicate(t.id)?.then(() => this.d.push()) },
+      { label: 'Split view with this tab', enabled: this.active.get(t.env) !== t.id, click: () => void this.toggleSplit(t.env, t.id).then(() => this.d.push()) },
       { label: 'Reload', enabled: !!t.view, click: () => t.view?.webContents.reload() },
       { type: 'separator' },
       { label: t.pinned ? 'Unpin' : 'Pin', click: () => { this.pin(t.id, !t.pinned); this.d.push(); } },

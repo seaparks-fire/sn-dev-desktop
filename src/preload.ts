@@ -7,7 +7,7 @@ const CHANNELS = new Set([
   'tab:new', 'tab:select', 'tab:close', 'tab:menu', 'tab:move', 'tab:reopen', 'group:menu', 'group:update',
   'nav', 'address', 'zoom', 'print', 'find', 'find:stop', 'downloads:menu', 'snutils:menu', 'openIn', 'retryLogin', 'copyUrl',
   'bm:add', 'bm:update', 'bm:open', 'bm:menu', 'bm:folder', 'history', 'history:open', 'history:clear',
-  'panel:toggle', 'panel:close', 'panel:full', 'panel:drag', 'panel:resize', 'panel:menu', 'panel:pin', 'feed:open', 'mail:open', 'm365:signin', 'meeting:open', 'meeting:join', 'tools:pin', 'tools:pinMove', 'tools:pinMenu', 'work:details', 'env:info', 'clone:dismiss', 'clones:read', 'app:nav',
+  'panel:toggle', 'panel:close', 'panel:full', 'panel:drag', 'panel:resize', 'panel:menu', 'panel:pin', 'feed:open', 'mail:open', 'm365:signin', 'meeting:open', 'meeting:join', 'tools:pin', 'tools:pinMove', 'tools:pinMenu', 'work:details', 'env:info', 'clone:dismiss', 'clones:read', 'tabs:split', 'history:delete', 'history:clearDay', 'history:list', 'app:nav',
   'notify:mute', 'notify:test', 'notify:menu', 'focus:start', 'focus:end', 'cal:refresh', 'inbox:refresh', 'feed:clear', 'resume:paused',
   'work:sync', 'work:open', 'work:analyse', 'code:search', 'code:open',
   'todo:add', 'todo:toggle', 'todo:edit', 'todo:move', 'todo:delete', 'todo:clearDone', 'focus:toggle',

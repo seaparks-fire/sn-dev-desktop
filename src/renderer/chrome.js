@@ -1,7 +1,7 @@
 // Window chrome: sidebar, browser strips (env tabs, page tabs, toolbar, bookmarks), side panel, dialogs.
 'use strict';
 
-const SECTION_NAMES = { today: 'Today', work: 'My work', browser: 'Browser', code: 'Code search', tools: 'Dev tools', notes: 'Notes', outlook: 'Outlook', teams: 'Teams', claude: 'Claude', settings: 'Options' };
+const SECTION_NAMES = { history: 'History', today: 'Today', work: 'My work', browser: 'Browser', code: 'Code search', tools: 'Dev tools', notes: 'Notes', outlook: 'Outlook', teams: 'Teams', claude: 'Claude', settings: 'Options' };
 const WEB_APP = { outlook: 'Outlook', teams: 'Teams', claude: 'Claude' };
 let findOpen = false;
 let findText = '';
@@ -37,6 +37,8 @@ function sidebar() {
   const slim = !!S.store.sidebarCollapsed;
   document.body.classList.toggle('side-slim', slim);
   document.body.classList.toggle('no-time', !S.cfg.timeTracking);
+  const envNow = S.cfg.envs.find((e) => e.id === S.env);
+  document.body.classList.toggle('on-prod', S.section === 'browser' && !!envNow && !!envNow.prod && S.cfg.prodFrame);
   const hidden = new Set(S.cfg.sidebarHidden);
   const items = S.cfg.sidebarItems.filter((id) => !hidden.has(id) || id === 'settings');
   const panel = S.store.panel;
@@ -256,7 +258,8 @@ function tabstrip() {
       ondrop: (e) => { e.preventDefault(); if (dragTab) api.call('tab:move', dragTab, t.id); dragTab = null; },
     },
     t.loading ? h('span', { class: 'spinner', 'aria-hidden': 'true' }) : null,
-    t.pinned ? h('span', { class: 'pin', 'aria-label': 'Pinned' }, '•') : h('span', { class: 'ttl' }, shortTitle(t.title)),
+    t.loading ? null : h('span', { class: 'ico tabico ico-pg-' + pageKind(t.url), 'aria-hidden': 'true' }),
+    t.pinned ? h('span', { class: 'sr-only' }, 'Pinned: ' + tabLabel(t)) : h('span', { class: 'ttl' }, tabLabel(t)),
     t.pinned ? null : h('button', { class: 'x', 'aria-label': `Close ${t.title}`, onclick: (e) => { e.stopPropagation(); api.call('tab:close', t.id); } }, ic('close'))));
   }
   out.push(h('button', { class: 'newtab', 'aria-label': 'New tab', title: `New tab (${S.cfg.shortcuts.newTab})`, onclick: () => api.call('tab:new'),
@@ -265,6 +268,33 @@ function tabstrip() {
   return out;
 }
 const shortTitle = (t) => String(t).replace(/\s*\|\s*ServiceNow\s*$/i, '').slice(0, 40) || 'New tab';
+
+/** What kind of ServiceNow page a URL is, for the tab icon. */
+function pageKind(url) {
+  let u;
+  try { u = new URL(url); } catch { return 'page'; }
+  const p = u.pathname.toLowerCase();
+  if (/^\/(sp|esc|csm|hrportal|sharedservices)\b|_portal\b/.test(p) || u.searchParams.has('id') && /^\/[a-z_]+\/?$/.test(p) && !p.endsWith('.do')) return 'portal';
+  if (/(sys_script|sys_ui_script|sys_ui_action|sys_ui_policy|catalog_script|sp_widget|sys_ws_operation|sys_script_include|sys_script_client)/.test(p + u.search)) return 'script';
+  if (/_list\.do$|\/list\//.test(p)) return 'list';
+  if (/\.do$/.test(p) && u.searchParams.has('sys_id') || /\/record\//.test(p)) return 'form';
+  return 'page';
+}
+/** A tab's label: the page's title, or (when it's just "ServiceNow") something readable from the address. */
+function tabLabel(t) {
+  const title = shortTitle(t.title);
+  if (title && !/^servicenow$/i.test(title) && title !== t.url && !/^[a-z]+ \//.test(title)) return title;
+  try {
+    const u = new URL(t.url);
+    const num = (u.searchParams.get('sysparm_query') || '').match(/number=([A-Z]+\d+)/);
+    const table = (u.pathname.split('/').pop() || '').replace(/\.do$/, '');
+    const nice = table.replace(/_list$/, '').replace(/_/g, ' ');
+    if (num) return num[1];
+    if (/_list$/.test(table)) return `${nice[0].toUpperCase()}${nice.slice(1)} (list)`;
+    if (u.searchParams.get('sys_id')) return `${nice[0].toUpperCase()}${nice.slice(1)} record`;
+    return title || u.pathname;
+  } catch { return title; }
+}
 
 // ---------- browser: toolbar ----------
 
@@ -294,6 +324,8 @@ function toolbar() {
     h('select', { 'aria-label': 'Open this page in another environment', title: 'Open this page in…', onchange: (e) => { if (e.target.value) api.call('openIn', e.target.value); e.target.value = ''; } },
       h('option', { value: '' }, 'Open in…'), ...S.cfg.envs.filter((e) => e.id !== S.env).map((e) => h('option', { value: e.id }, e.id))),
     h('button', { 'aria-label': 'Copy address', title: 'Copy address', onclick: () => api.call('copyUrl') }, ic('copy')),
+    h('button', { 'aria-label': S.browser.split ? 'Close split view' : 'Split view', 'aria-pressed': String(!!S.browser.split), class: S.browser.split ? 'on' : '', title: `Split view: this tab beside another (${S.cfg.shortcuts.splitView})`, onclick: () => api.call('tabs:split') }, ic('split')),
+    h('button', { 'aria-label': 'History', title: `History (${S.cfg.shortcuts.goHistory})`, onclick: () => api.call('show', 'history') }, ic('history')),
     h('button', { 'aria-label': 'Downloads', title: 'Downloads', onclick: () => api.call('downloads:menu') }, ic('download'), S.downloads ? h('span', { class: 'badge hot' }, S.downloads) : null),
     h('button', { 'aria-label': 'Reopen closed tab', title: `Reopen closed tab (${S.cfg.shortcuts.reopenTab})`, disabled: !b.closedCount, onclick: () => api.call('tab:reopen') }, ic('undo')),
   ];

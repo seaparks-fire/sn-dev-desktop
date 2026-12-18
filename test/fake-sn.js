@@ -355,7 +355,7 @@ function start(cb) {
       });
       return;
     }
-    return send(200, 'text/html', page(`${env} ${rest} | ServiceNow`, `Fake ServiceNow ${env}${rest}<p><a id="ext" href="http://localhost:${server.address().port}/evil/login.do">elsewhere</a></p>`));
+    return send(200, 'text/html', page(`${env} ${rest} | ServiceNow`, `Fake ServiceNow ${env}${rest}<p><a id="portal" href="/${env}/sp?id=index">Portal</a></p><p><a id="ext" href="http://localhost:${server.address().port}/evil/login.do">elsewhere</a></p>`));
   });
   server.listen(0, '127.0.0.1', () => cb(server, `http://127.0.0.1:${server.address().port}`, log));
 }

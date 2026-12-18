@@ -34,7 +34,7 @@ import { Meeting, Mail, meetingsFromLabels, meetingsFromIcs, parseMailItems, nex
 const L = { sidebar: 200, slim: 56, minMain: 720, toast: 340, header: 44, tabstrip: 34, toolbar: 38, bookmarks: 30, banner: 30, panelHead: 40, handle: 6 };
 const APP_ID = 'au.personal.sn-dev-desktop';
 
-type Section = 'today' | 'work' | 'browser' | 'code' | 'tools' | 'notes' | 'outlook' | 'teams' | 'claude' | 'settings';
+type Section = 'today' | 'work' | 'browser' | 'code' | 'tools' | 'notes' | 'outlook' | 'teams' | 'claude' | 'settings' | 'history';
 const WEB_APPS: Record<WebAppName, { partition: string; popupHosts: RegExp }> = {
   outlook: { partition: 'persist:m365', popupHosts: /(^|\.)(microsoft|microsoftonline|office|office365|live|sharepoint|skype|cloud\.microsoft|microsoft365)(\.com)?$/ },
   teams: { partition: 'persist:m365', popupHosts: /(^|\.)(microsoft|microsoftonline|office|office365|live|sharepoint|skype|cloud\.microsoft|microsoft365)(\.com)?$/ },
@@ -862,6 +862,16 @@ function panelFloats() {
 }
 
 let lastFloat = false;
+let pageBounds: Electron.Rectangle = { x: 0, y: 0, width: 800, height: 600 };
+const shownViews = new Set<WebContentsView>();
+const visible = new WeakMap<WebContentsView, boolean>();
+/** Only tell a view to show or hide when that actually changes. */
+function setVis(v: WebContentsView, on: boolean) {
+  if (visible.get(v) === on) return;
+  visible.set(v, on);
+  v.setVisible(on);
+}
+
 function layout() {
   if (!win || win.isDestroyed()) return;
   const [w, h] = win.getContentSize();
@@ -877,9 +887,21 @@ function layout() {
 
   const main = hide ? undefined : visibleMainView();
   const panelView = panelOn && p.app !== state.section ? appViews.get(p.app) : undefined;
-  for (const v of [...tabs.views(), ...appViews.values()]) v.setVisible(v === main || v === panelView);
+  const split = !hide && state.section === 'browser' ? tabs.splitViews(state.env) : null;
+  shownViews.clear();
+  for (const v of [main, panelView, ...(split ?? [])]) if (v) shownViews.add(v);
+  for (const v of [...tabs.views(), ...appViews.values()]) setVis(v, shownViews.has(v));
   const top = px(state.section === 'browser' ? browserTop() : L.header);
-  if (main) main.setBounds({ x: mainX, y: top, width: mainW, height: Math.max(0, h - top) });
+  // PROD: a red frame around the page (the app draws it behind; the page sits just inside).
+  const inset = state.section === 'browser' && envById(state.env)?.prod && cfg.prodFrame ? px(3) : 0;
+  const area = { x: mainX + inset, y: top, width: Math.max(0, mainW - 2 * inset), height: Math.max(0, h - top - inset) };
+  pageBounds = area;
+  if (split) {
+    const gap = px(4);
+    const lw = Math.floor((area.width - gap) / 2);
+    split[0].setBounds({ ...area, width: lw });
+    split[1].setBounds({ ...area, x: area.x + lw + gap, width: area.width - lw - gap });
+  } else if (main) main.setBounds(area);
   if (panelView) {
     const x = p.side === 'right' ? w - pw + px(L.handle) : side;
     panelView.setBounds({ x, y: px(L.panelHead), width: Math.max(0, pw - px(L.handle)), height: Math.max(0, h - px(L.panelHead)) });
@@ -986,6 +1008,11 @@ function placeToast() {
   const tw = px(L.toast);
   const th = Math.ceil(toastHeight * (cfg.uiScale / 100));
   toastView.setBounds({ x: Math.max(0, right - tw), y: Math.max(0, h - th), width: tw, height: th });
+}
+
+function localDay(iso: string) {
+  const d = new Date(iso);
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
 }
 
 // ---------- update set, scope and clones ----------
@@ -1109,6 +1136,8 @@ async function runShortcut(s: ShortcutAction | Shortcut, source?: Electron.WebCo
     case 'goToday': await show('today'); return;
     case 'goWork': await show('work'); return;
     case 'goBrowser': await show('browser'); return;
+    case 'goHistory': await show('history'); return;
+    case 'splitView': await show('browser'); await tabs.toggleSplit(state.env); layout(); push(); return;
     case 'sync': void sync(); return;
     default:
       if (s.startsWith('tab') && inBrowser) { await tabs.selectIndex(state.env, Number(s.slice(3))); layout(); push(); }
@@ -1762,6 +1791,17 @@ function registerIpc() {
     return out;
   });
   handle('history:open', (envId: string, url: string) => openInEnv(envId, url));
+  // The History page: newest first, every visit, filtered by text and env.
+  handle('history:list', (q: string, envId: string, limit = 500) => {
+    const s = String(q ?? '').toLowerCase();
+    const out = [];
+    for (let i = store.data.history.length - 1; i >= 0 && out.length < limit; i--) {
+      const h = store.data.history[i];
+      if ((envId && h.env !== envId) || (s && !`${h.title} ${h.url}`.toLowerCase().includes(s))) continue;
+      out.push(h);
+    }
+    return out;
+  });
   handle('history:clear', () => { store.data.history = []; saveSoon(); push('History cleared'); });
 
   // Side panel
@@ -1865,6 +1905,10 @@ function registerIpc() {
   // My work
   handle('work:sync', () => sync());
   handle('env:info', (envId: string) => readEnvInfo(String(envId), true));
+  handle('tabs:split', (envId?: string) => tabs.toggleSplit(envId || state.env).then(() => { layout(); push(); }));
+  // History: delete one entry, a day, or everything.
+  handle('history:delete', (at: string) => { store.data.history = store.data.history.filter((x) => x.at !== at); saveSoon(); push(); });
+  handle('history:clearDay', (day: string) => { store.data.history = store.data.history.filter((x) => localDay(x.at) !== day); saveSoon(); push(); });
   handle('clone:dismiss', (envId: string, date: string) => { (store.data.cloneDismissed ??= {})[envId] = date; saveSoon(); push(); });
   handle('clones:read', () => readClones(true));
   // A group queue job's details, loaded when you open it.
@@ -2264,15 +2308,20 @@ app.whenReady().then(async () => {
     onShortcut: (s) => void runShortcut(s),
     openExternal,
     onHistory: (h) => {
+      if (!cfg.recordHistory) return;
       const last = store.data.history[store.data.history.length - 1];
       if (last && last.url === h.url && last.env === h.env) last.title = h.title;
       else store.data.history.push(h);
+      pruneHistory();
       saveSoon();
     },
     onSessionChange: saveSoon,
     bookmark: addBookmark,
     openInEnv: (envId, url) => void openInEnv(envId, url),
     reveal: (envId) => show('browser', envId),
+    pageBounds: () => pageBounds,
+    isShown: (v) => shownViews.has(v),
+    relayout: () => layout(),
     matchShortcut: (input) => matchShortcut({ ctrl: input.control || input.meta, shift: input.shift, alt: input.alt, code: input.code, key: input.key, type: input.type }),
     onMouseDown: pageMouseDown,
     guardFocus,

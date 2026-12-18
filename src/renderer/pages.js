@@ -466,3 +466,49 @@ function codeSearchPage() {
   } else out.push(h('p', { class: 'muted' }, 'Searches script includes, business rules, client scripts, UI actions and policies, widgets and scripted REST.'));
   return out;
 };
+
+// ---------- History (Ctrl+H) ----------
+
+const HIST = { q: '', env: '', rows: null, timer: null };
+function loadHistory() {
+  clearTimeout(HIST.timer);
+  HIST.loadedAt = Date.now();
+  HIST.timer = setTimeout(async () => { HIST.rows = await api.call('history:list', HIST.q, HIST.env, 500); render(true); }, 120);
+}
+PAGES.history = function () {
+  if (HIST.rows === null || Date.now() - (HIST.loadedAt || 0) > 5000) loadHistory(); // fresh when you come back to it
+  const input = h('input', { id: 'histq', type: 'search', value: HIST.q, placeholder: 'Search titles and addresses', 'aria-label': 'Search history',
+    oninput: (e) => { HIST.q = e.target.value; loadHistory(); } });
+  const envSel = h('select', { 'aria-label': 'Environment', onchange: (e) => { HIST.env = e.target.value; loadHistory(); } },
+    h('option', { value: '', selected: !HIST.env }, 'All environments'), ...S.cfg.envs.map((e) => h('option', { value: e.id, selected: HIST.env === e.id }, e.id)));
+  const rows = HIST.rows || [];
+  const byDay = new Map();
+  for (const r of rows) {
+    const d = new Date(r.at);
+    const key = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+    if (!byDay.has(key)) byDay.set(key, []);
+    byDay.get(key).push(r);
+  }
+  const dayName = (key) => {
+    const today = new Date(); const d = new Date(key + 'T00:00');
+    const diff = Math.round((new Date(today.toDateString()) - d) / 86400000);
+    return diff === 0 ? 'Today' : diff === 1 ? 'Yesterday' : d.toLocaleDateString('en-AU', { weekday: 'long', day: 'numeric', month: 'long' });
+  };
+  return [
+    h('div', { class: 'toolbar' }, h('div', { style: 'flex:1 1 320px;max-width:520px' }, input), envSel,
+      h('span', { class: 'muted' }, S.cfg.recordHistory ? `Kept ${S.cfg.historyDays} days, on this PC only` : 'History is off (Options › Browser)'),
+      h('div', { style: 'flex:1' }),
+      h('button', { onclick: async () => { if (await askChoice('Clear all history?', 'Every page you\'ve visited, in every environment.', [['clear', 'Clear history'], ['cancel', 'Cancel']]) === 'clear') { await api.call('history:clear'); loadHistory(); } } }, 'Clear all')),
+    HIST.rows === null ? h('p', { class: 'muted' }, 'Loading…') : rows.length ? null : h('p', { class: 'muted' }, HIST.q || HIST.env ? 'Nothing matches.' : 'Pages you visit in the browser show up here.'),
+    ...[...byDay].map(([day, list]) => h('section', { class: 'histday' },
+      h('div', { class: 'toolbar', style: 'margin:12px 0 4px' }, h('h3', { class: 'section-label', style: 'margin:0' }, dayName(day)),
+        h('button', { class: 'link plain tiny', onclick: async () => { await api.call('history:clearDay', day); loadHistory(); } }, 'Clear this day')),
+      h('ul', { class: 'plain histlist' }, ...list.map((r) => h('li', { class: 'histrow' },
+        h('span', { class: 'muted tiny htime' }, new Date(r.at).toLocaleTimeString('en-AU', { hour: 'numeric', minute: '2-digit' })),
+        h('span', { class: 'dot', style: `background:${(S.cfg.envs.find((e) => e.id === r.env) || {}).color || 'var(--muted)'}`, title: r.env }),
+        h('span', { class: 'ico tabico ico-pg-' + pageKind(r.url), 'aria-hidden': 'true' }),
+        h('button', { class: 'link plain htitle', title: r.url, onclick: () => api.call('history:open', r.env, r.url) }, tabLabel(r) || r.url),
+        h('span', { class: 'muted tiny' }, r.env),
+        h('button', { class: 'icon', 'aria-label': `Remove ${r.title || r.url} from history`, onclick: async () => { await api.call('history:delete', r.at); loadHistory(); } }, ic('close'))))))),
+  ];
+};

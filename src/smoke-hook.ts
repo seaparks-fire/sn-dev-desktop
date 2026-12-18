@@ -810,6 +810,56 @@ export async function run(ctx: any) {
     await call('show', 'browser', 'DEV');
     return { vars, mrvs, sla, slaAlerted, before, queueVars, info, chip, amber, cloned, cloneChip, dismissed };
   });
+  // Browser: redraw after a full page change (native → portal), split view, PROD frame, readable tab titles + icons, History.
+  await step('browserBits', async () => {
+    await call('show', 'browser', 'DEV');
+    const t = await ctx.tabs.newTab('DEV', `${base}/dev/incident_list.do`);
+    await until(() => !t.view.webContents.isLoading(), 8000);
+    ctx.layout();
+    const before = ctx.tabs.repaints;
+    await t.view.webContents.executeJavaScript(`document.getElementById('portal').click()`);
+    await until(() => t.view.webContents.getURL().includes('/dev/sp?id=index') && !t.view.webContents.isLoading(), 8000);
+    await sleep(300);
+    const repainted = ctx.tabs.repaints > before;
+    const img = await t.view.webContents.capturePage();
+    const bmp = img.toBitmap();
+    let dark = 0;
+    for (let i = 0; i < bmp.length; i += 4 * 7) if (bmp[i] < 128 && bmp[i + 1] < 128 && bmp[i + 2] < 128) dark++;
+    const drawn = !img.isEmpty() && dark > 20; // page text actually painted
+    // Split view: this tab beside the one before it.
+    await call('tabs:split', 'DEV');
+    await sleep(300);
+    const pair = ctx.tabs.splitViews('DEV');
+    const splitBounds = pair ? pair.map((v: any) => v.getBounds()) : [];
+    const splitBtn = await ui(`!!document.querySelector('button[aria-label="Close split view"]')`);
+    await call('tabs:split', 'DEV');
+    await sleep(200);
+    const unsplit = !ctx.tabs.splitViews('DEV');
+    // PROD frame: the page sits 3px inside, the app shows red around it.
+    const devX = ctx.tabs.activeView('DEV').getBounds().x;
+    await call('show', 'browser', 'PROD');
+    await sleep(300);
+    const prodX = ctx.tabs.activeView('PROD').getBounds().x;
+    const prodClass = await ui(`document.body.classList.contains('on-prod')`);
+    await shot('05c-prod-frame');
+    await call('show', 'browser', 'DEV');
+    await call('tab:select', t.id);
+    await sleep(300);
+    const labels = await ui(`[...document.querySelectorAll('.ptab')].map((x) => (x.querySelector('.ttl') || {}).textContent + '|' + ((x.querySelector('.tabico') || {}).className || ''))`);
+    // History: titles recorded, no sign-in pages; the page lists and deletes.
+    const hist = await call('history:list', '', '', 2000);
+    const loginInHistory = hist.some((x: any) => /login\.do|mfa|ms-login/.test(x.url));
+    const portalVisit = hist.find((x: any) => x.url.includes('/dev/sp?id=index'));
+    await call('show', 'history');
+    await sleep(600);
+    const histRows = await ui(`document.querySelectorAll('.histrow').length`);
+    await shot('09b-history');
+    if (portalVisit) await call('history:delete', portalVisit.at);
+    const afterDelete = (await call('history:list', '', '', 2000)).some((x: any) => x.at === portalVisit?.at);
+    ctx.tabs.close(t.id);
+    await call('show', 'browser', 'DEV');
+    return { repainted, drawn, splitBounds, splitBtn, unsplit, devX, prodX, prodClass, labels, loginInHistory, portalVisit: !!portalVisit, histRows, afterDelete };
+  });
   await step('extTabs', async () => {
     const { webContents } = await import('electron');
     const env = ctx.cfg.envs.find((e: any) => e.id === 'DEV');

@@ -14,7 +14,7 @@ export interface Env {
   autoLogin?: boolean;
 }
 
-export type SectionId = 'today' | 'work' | 'browser' | 'code' | 'tools' | 'notes' | 'outlook' | 'teams' | 'claude' | 'settings';
+export type SectionId = 'today' | 'work' | 'browser' | 'code' | 'tools' | 'notes' | 'outlook' | 'teams' | 'claude' | 'settings' | 'history';
 export type SoundName = 'system' | 'chime' | 'ping' | 'pop' | 'none';
 
 export const SHORTCUT_ACTIONS = {
@@ -43,6 +43,8 @@ export const SHORTCUT_ACTIONS = {
   goToday: 'Go to Today',
   goWork: 'Go to My work',
   goBrowser: 'Go to Browser',
+  goHistory: 'History',
+  splitView: 'Split view',
   sync: 'Sync now',
 } as const;
 export type ShortcutAction = keyof typeof SHORTCUT_ACTIONS;
@@ -53,7 +55,7 @@ export const DEFAULT_SHORTCUTS: Record<ShortcutAction, string> = {
   zoomIn: 'Ctrl+=', zoomOut: 'Ctrl+-', zoomReset: 'Ctrl+0', print: 'Ctrl+P', focusAddress: 'Ctrl+L',
   bookmark: 'Ctrl+D', bookmarksBar: 'Ctrl+Shift+B', sidebar: 'Ctrl+\\', panelOutlook: 'Ctrl+Shift+1', panelTeams: 'Ctrl+Shift+2',
   panelClaude: 'Ctrl+Shift+3', panelClose: 'Ctrl+Shift+0', goToday: 'Ctrl+Shift+H', goWork: 'Ctrl+Shift+J',
-  goBrowser: 'Ctrl+Shift+E', sync: 'Ctrl+Shift+S',
+  goBrowser: 'Ctrl+Shift+E', goHistory: 'Ctrl+H', splitView: 'Ctrl+Shift+\\', sync: 'Ctrl+Shift+S',
 };
 
 export const DEFAULTS = {
@@ -144,6 +146,10 @@ export const DEFAULTS = {
   // Outlook & Teams
   outlookUrl: 'https://outlook.office.com/mail/',
   teamsUrl: 'https://teams.microsoft.com/',
+  /** PROD pages get a red frame (and a red-tinted tab bar). */
+  prodFrame: true,
+  /** Remember pages you visit (History, Ctrl+H); kept this many days. */
+  recordHistory: true,
   m365AutoSignIn: true,
   m365BitwardenItem: '',
   /** Your organisation's own sign-in page, if Microsoft hands over to one (e.g. sts.example.gov.au). Comma-separated. */
@@ -230,7 +236,9 @@ export const SCHEMA: { id: string; title: string; items: SettingDef[] }[] = [
     { key: 'prodGuard', label: 'Ask before saving on PROD', type: 'bool', help: 'Classic forms and lists.' },
     { key: 'spellcheck', label: 'Spell check', type: 'bool' },
     { key: 'spellcheckLanguage', label: 'Spell check language', type: 'select', options: [['en-AU', 'English (Australia)'], ['en-GB', 'English (UK)'], ['en-US', 'English (US)']] },
+    { key: 'recordHistory', label: 'Remember pages I visit (History, Ctrl+H)', type: 'bool', help: 'Kept on this PC only. Sign-in pages are never recorded.' },
     { key: 'historyDays', label: 'Keep history for', type: 'number', min: 1, max: 365, unit: 'days' },
+    { key: 'prodFrame', label: 'Red frame around PROD pages', type: 'bool' },
     { key: 'snUtilsPath', label: 'SN Utils folder', type: 'path', restart: true, help: 'A copy of the SN Utils extension folder (the one with manifest.json).' },
   ] },
   { id: 'bitwarden', title: 'Bitwarden', items: [
