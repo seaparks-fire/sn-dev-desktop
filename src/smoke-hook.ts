@@ -688,6 +688,50 @@ export async function run(ctx: any) {
     await call('panel:close');
     return { opened: !!opened, shown, otherExternal, snExternal };
   });
+  // Sidebar and header: apps in the header, no Browser or Code search items, tools pinnable; time tracking can be off.
+  await step('sidebarHeader', async () => {
+    await call('show', 'today');
+    await sleep(200);
+    const navText = await ui(`document.getElementById('nav').innerText`);
+    const headerApps = await ui(`[...document.querySelectorAll('.appbtn')].map((b) => b.getAttribute('aria-label'))`);
+    await ui(`document.querySelector('.appbtn').click()`);
+    await sleep(400);
+    const openedByHeader = ctx.store.data.panel.open && ctx.store.data.panel.app === ctx.cfg.panelApps[0];
+    await ui(`document.querySelector('.appbtn').click()`);
+    await sleep(400);
+    const closedByHeader = !ctx.store.data.panel.open;
+    // Code search is a Dev tool; pin it and another, reorder, open from the sidebar.
+    await call('show', 'code');
+    await sleep(200);
+    const codeInTools = await ui(`document.querySelector('.toolgroups [role=tab][aria-selected=true]')?.textContent || ''`);
+    const envChoices = await ui(`[...document.querySelectorAll('select[aria-label=Environment] option')].map((o) => o.value)`);
+    await call('tools:pin', 'code');
+    await call('tools:pin', 'logs');
+    await call('tools:pinMove', 'logs', 'code');
+    await sleep(200);
+    const pinnedOrder = await ui(`[...document.querySelectorAll('#nav .navbtn.pinned')].map((b) => b.textContent)`);
+    await call('show', 'today');
+    await sleep(200);
+    await ui(`[...document.querySelectorAll('#nav .navbtn.pinned')].find((b) => b.textContent === 'Code search').click()`);
+    await sleep(300);
+    const openedPinned = ctx.state.section === 'tools' && (await ui(`document.querySelector('.toolgroups [role=tab][aria-selected=true]')?.textContent || ''`)) === 'Code search';
+    const all = await call('code:search', 'getCostCentre', false, 'ALL');
+    const allEnvs = [...new Set((all?.hits || []).map((x: any) => x.env))];
+    await call('tools:pin', 'code');
+    await call('tools:pin', 'logs');
+    // Time tracking off: no timer anywhere.
+    await call('settings:set', 'timeTracking', false);
+    await call('show', 'work');
+    await sleep(300);
+    const workText = await ui(`document.getElementById('page').innerText`);
+    await call('show', 'today');
+    await sleep(300);
+    const timerCardShown = await ui(`[...document.querySelectorAll('.timeonly')].some((e) => e.offsetParent !== null)`);
+    const todayText = await ui(`document.getElementById('page').innerText`);
+    await call('settings:set', 'timeTracking', true);
+    return { navText, headerApps, openedByHeader, closedByHeader, codeInTools, envChoices, pinnedOrder, openedPinned, allEnvs,
+      timerButton: /▶ Timer/.test(workText), timerCardShown, weekTimesheet: /Week timesheet/.test(todayText) };
+  });
   await step('extTabs', async () => {
     const { webContents } = await import('electron');
     const env = ctx.cfg.envs.find((e: any) => e.id === 'DEV');

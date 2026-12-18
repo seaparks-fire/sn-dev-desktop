@@ -13,6 +13,8 @@ const TARGETS: { table: string; label: string; fields: string[]; hasActive?: fal
 ];
 
 export interface Hit {
+  /** Which environment it came from (set by the app when searching one or all). */
+  env?: string;
   table: string;
   label: string;
   sysId: string;

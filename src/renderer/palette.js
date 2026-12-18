@@ -59,8 +59,8 @@ function paletteItems(raw) {
   cmd(S.bw.unlocked ? 'Lock Bitwarden' : 'Unlock Bitwarden', () => (S.bw.unlocked ? api.call('bw:lock') : openUnlock()), 'vault password');
   cmd('Copy standup', async () => api.call('copy', await api.call('text', 'standup')), 'summary yesterday');
   cmd('Copy end-of-day wrap', async () => api.call('copy', await api.call('text', 'wrap')), 'summary');
-  cmd('Copy week timesheet', async () => api.call('copy', await api.call('text', 'week')), 'time hours');
-  cmd('Stop timer', () => api.call('timer:stop'), 'time');
+  if (S.cfg.timeTracking) cmd('Copy week timesheet', async () => api.call('copy', await api.call('text', 'week')), 'time hours');
+  if (S.cfg.timeTracking) cmd('Stop timer', () => api.call('timer:stop'), 'time');
   cmd('Refresh meetings', () => api.call('cal:refresh'), 'calendar');
   cmd('Refresh email', () => api.call('inbox:refresh'), 'inbox mail');
   for (const m of S.meetings) add('Meeting', `${m.allDay ? 'All day' : new Date(m.start).toLocaleTimeString('en-AU', { hour: 'numeric', minute: '2-digit' })} ${m.title}`, () => openApp(m.online ? 'teams' : 'outlook'), { keywords: 'meeting calendar' });
@@ -80,7 +80,7 @@ function paletteItems(raw) {
     jc('Draft test steps with Claude', () => api.call('work:analyse', sel.sysId, 'tests'), 'claude atf testing');
     jc('Draft an update with Claude', () => api.call('work:analyse', sel.sysId, 'worknote'), 'claude work note comment');
     jc(`Open in ${S.cfg.workEnv}`, () => api.call('work:open', sel.sysId, S.cfg.workEnv), 'browser');
-    jc('Start timer', () => api.call('timer:start', sel.sysId), 'time');
+    if (S.cfg.timeTracking) jc('Start timer', () => api.call('timer:start', sel.sysId), 'time');
     jc(`Focus ${S.cfg.focusMinutes} min on it`, () => api.call('focus:start', S.cfg.focusMinutes, sel.sysId), 'pomodoro');
   }
 

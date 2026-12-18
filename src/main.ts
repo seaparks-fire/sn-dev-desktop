@@ -415,7 +415,7 @@ function muted() {
 let focusTimer: NodeJS.Timeout | null = null;
 function startFocus(minutes: number, sysId?: string) {
   const job = sysId ? allJobs().find((j) => j.sysId === sysId) : undefined;
-  if (job) { stopTimer(); store.data.time.push({ jobSysId: job.sysId, jobNumber: job.number, start: new Date().toISOString() }); store.save(); }
+  if (job && cfg.timeTracking) { stopTimer(); store.data.time.push({ jobSysId: job.sysId, jobNumber: job.number, start: new Date().toISOString() }); store.save(); }
   const next = nextMeeting(state.meetings, new Date());
   const minsToMeeting = next ? (new Date(next.start).getTime() - Date.now()) / 60000 : Infinity;
   if (next && minsToMeeting > 0 && minsToMeeting < minutes && cfg.endFocusBeforeMeetings) minutes = Math.max(1, Math.floor(minsToMeeting - 2));
@@ -1542,6 +1542,26 @@ function registerIpc() {
   handle('panel:resize', (w: number) => { store.data.panel.width = Math.round(w); if (!state.dragging) layout(); });
   handle('panel:pin', () => togglePin());
   handle('m365:signin', () => m365SignIn());
+  // Dev tools pinned to the sidebar.
+  const pins = () => (store.data.pinnedTools ??= []);
+  const setPins = (list: string[]) => { store.data.pinnedTools = [...new Set(list)].slice(0, 20); saveSoon(); push(); };
+  handle('tools:pin', (id: string) => { const p = pins(); setPins(p.includes(id) ? p.filter((x) => x !== id) : [...p, String(id)]); });
+  handle('tools:pinMove', (from: string, to: string) => {
+    const p = pins().filter((x) => x !== from);
+    const at = p.indexOf(to);
+    setPins(at < 0 ? [...p, from] : [...p.slice(0, at), from, ...p.slice(at)]);
+  });
+  handle('tools:pinMenu', (id: string) => {
+    const p = pins();
+    const i = p.indexOf(id);
+    const move = (d: number) => { const q = [...p]; [q[i], q[i + d]] = [q[i + d], q[i]]; setPins(q); };
+    Menu.buildFromTemplate([
+      { label: 'Move up', enabled: i > 0, click: () => move(-1) },
+      { label: 'Move down', enabled: i >= 0 && i < p.length - 1, click: () => move(1) },
+      { type: 'separator' },
+      { label: 'Unpin from sidebar', click: () => setPins(p.filter((x) => x !== id)) },
+    ]).popup({ window: win });
+  });
   handle('feed:open', (id: string) => openFeedItem(String(id)));
   handle('mail:open', (id: string, subject: string) => openMail(String(id ?? ''), String(subject ?? '')));
   handle('panel:menu', () => {
@@ -1621,10 +1641,20 @@ function registerIpc() {
   handle('work:analyse', (sysId: string, mode: PromptMode) => analyse(sysId, mode));
 
   // Code search
-  handle('code:search', (term: string, includeInactive?: boolean) =>
-    withSn(cfg.codeSearchEnv, (sn) => searchCode(sn, term, includeInactive ?? cfg.codeSearchIncludeInactive, cfg.codeSearchUseIndex)));
+  // One environment, or "ALL" (each env in turn; hits say where they're from). Remembers the last single env picked.
+  handle('code:search', async (term: string, includeInactive?: boolean, envId?: string) => {
+    const one = (id: string) => withSn(id, (sn) => searchCode(sn, term, includeInactive ?? cfg.codeSearchIncludeInactive, cfg.codeSearchUseIndex))
+      .then((r) => ({ ...r, hits: r.hits.map((h) => ({ ...h, env: id })) }));
+    if (envId === 'ALL') {
+      const all = await Promise.all(cfg.envs.map((e) => one(e.id).catch((err) => ({ hits: [] as Hit[], errors: [`${e.id}: ${(err as Error).message}`], method: 'scan' as const }))));
+      return { hits: all.flatMap((r) => r.hits), errors: all.flatMap((r) => r.errors), method: all.every((r) => r.method === 'api') ? 'api' : 'scan', all: true };
+    }
+    const id = envById(envId ?? '') ? envId! : cfg.codeSearchEnv;
+    if (id !== cfg.codeSearchEnv) { cfg.codeSearchEnv = id; saveConfig(cfg); }
+    return one(id);
+  });
   handle('code:open', async (hit: Hit) => {
-    const env = envById(cfg.codeSearchEnv)!;
+    const env = envById(hit.env ?? cfg.codeSearchEnv) ?? envById(cfg.codeSearchEnv)!;
     await show('browser', env.id);
     await tabs.newTab(env.id, `${env.url}/${hit.table}.do?sys_id=${hit.sysId}`);
     layout();

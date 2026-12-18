@@ -12,7 +12,7 @@ function dueStatus(j, now = new Date()) {
 const DUE_LABEL = { overdue: 'Overdue', today: 'Due today', soon: 'Due soon' };
 const prioClass = (p) => 'pill p' + (String(p).match(/^\d/) || [''])[0];
 const allJobs = () => [...S.jobs, ...S.queue];
-const running = () => S.store.time.find((e) => !e.end);
+const running = () => (S.cfg.timeTracking ? S.store.time.find((e) => !e.end) : undefined);
 const isFocus = (key) => S.store.focus.includes(key);
 const star = (key, label) => h('button', {
   class: 'star', 'aria-pressed': String(isFocus(key)), 'aria-label': `${isFocus(key) ? 'Remove from' : 'Add to'} focus: ${label}`,
@@ -200,7 +200,7 @@ PAGES.today = function () {
           doneToday.length ? h('details', {}, h('summary', { class: 'muted' }, `Done today (${doneToday.length})`), h('ul', { class: 'plain' }, ...doneToday.map(todoRow))) : null,
           S.store.todos.some((t) => t.done) ? h('div', {}, h('button', { onclick: () => act(() => api.call('todo:clearDone')) }, 'Clear finished to-dos')) : null)),
       h('div', { class: 'detail col' },
-        h('div', { class: 'card' }, h('div', { class: 'section-label' }, 'Timer'),
+        h('div', { class: 'card timeonly' }, h('div', { class: 'section-label' }, 'Timer'),
           r ? h('div', { class: 'toolbar', style: 'margin:0' }, h('button', { class: 'link', onclick: () => goJob(r.jobSysId) }, r.jobNumber), h('span', { 'data-start': r.start, class: 'big' }, fmtDur(Date.now() - new Date(r.start))), h('button', { onclick: () => act(() => api.call('timer:stop')) }, '■ Stop'))
             : lastTimedJob() ? h('div', { class: 'toolbar', style: 'margin:0' }, h('span', { class: 'muted' }, 'Back from a meeting?'),
               h('button', { class: 'primary', onclick: () => act(() => api.call('timer:start', lastTimedJob().sysId)) }, `▶ Resume ${lastTimedJob().number}`))
@@ -211,7 +211,7 @@ PAGES.today = function () {
         inboxCard(),
         feedCard(),
         h('div', { class: 'card' }, h('div', { class: 'section-label' }, 'Summaries'),
-          h('div', { class: 'toolbar', style: 'margin:0' }, textBtn('standup', 'Standup'), textBtn('wrap', 'End-of-day wrap'), textBtn('week', 'Week timesheet'))),
+          h('div', { class: 'toolbar', style: 'margin:0' }, textBtn('standup', 'Standup'), textBtn('wrap', 'End-of-day wrap'), S.cfg.timeTracking ? textBtn('week', 'Week timesheet') : null)),
         UI.todayText ? h('div', {}, h('div', { class: 'section-label', style: 'margin-bottom:8px' }, UI.todayText.title), copyBox(UI.todayText.text)) : null)),
   ];
 };
@@ -245,7 +245,7 @@ function leftOff(now) {
     h('span', { class: 'section-label' }, `${when} you were on`), ' ',
     h('button', { class: 'link', onclick: () => goJob(last.jobSysId) }, last.jobNumber), ' ', job ? job.shortDescription : '',
     lastLine ? h('div', { class: 'muted', title: note }, `Last note: ${lastLine.length > 160 ? lastLine.slice(0, 160) + '…' : lastLine}`) : null,
-    job ? h('div', {}, h('button', { onclick: () => act(() => api.call('timer:start', job.sysId)) }, `▶ Pick up ${job.number}`)) : null);
+    job ? h('div', {}, S.cfg.timeTracking ? h('button', { onclick: () => act(() => api.call('timer:start', job.sysId)) }, `▶ Pick up ${job.number}`) : h('button', { onclick: () => goJob(job.sysId) }, `Open ${job.number}`)) : null);
 }
 
 /** Unlock (if needed), then sync and sign in to every environment. */
@@ -367,7 +367,7 @@ function jobDetail(j) {
       h('button', { class: 'primary', onclick: () => act(() => api.call('work:open', j.sysId, S.cfg.workEnv)) }, `Open in ${S.cfg.workEnv}`),
       r && r.jobSysId === j.sysId
         ? h('button', { onclick: () => act(() => api.call('timer:stop')) }, '■ Stop ', h('span', { 'data-start': r.start }, fmtDur(Date.now() - new Date(r.start))))
-        : h('button', { onclick: () => act(() => api.call('timer:start', j.sysId)), title: 'Start timing this job' }, '▶ Timer'),
+        : S.cfg.timeTracking ? h('button', { onclick: () => act(() => api.call('timer:start', j.sysId)), title: 'Start timing this job' }, '▶ Timer') : null,
       S.focusSession ? null : h('button', { 'aria-haspopup': 'menu', onclick: () => api.call('job:menu', 'focus', j.sysId), title: 'Start the timer and silence alerts' }, 'Focus ▾'),
       h('button', { class: 'claude', 'aria-haspopup': 'menu', onclick: () => api.call('job:menu', 'claude', j.sysId), title: 'Analyse, draft test steps or draft an update' }, 'Claude ▾')),
     j.description ? h('div', { class: 'note' }, j.description) : null,
@@ -412,7 +412,7 @@ PAGES.notes = function () {
 
 // ---------- Code search ----------
 
-PAGES.code = function () {
+function codeSearchPage() {
   if (UI.codeInactive === null) UI.codeInactive = S.cfg.codeSearchIncludeInactive;
   const input = h('input', { type: 'search', value: UI.codeTerm, placeholder: 'e.g. getCostCentre', 'aria-label': 'Search term', oninput: (e) => { UI.codeTerm = e.target.value; } });
   const form = h('form', { class: 'toolbar', onsubmit: async (e) => {
@@ -420,21 +420,29 @@ PAGES.code = function () {
     UI.codeTerm = input.value;
     UI.codeResult = { loading: true };
     render(true);
-    UI.codeResult = (await act(() => api.call('code:search', UI.codeTerm, UI.codeInactive))) || { hits: [], errors: [] };
+    UI.codeResult = (await act(() => api.call('code:search', UI.codeTerm, UI.codeInactive, UI.codeEnv || S.cfg.codeSearchEnv))) || { hits: [], errors: [] };
     render(true);
   } }, h('div', { style: 'flex:1 1 320px' }, input), h('button', { class: 'primary' }, 'Search'),
   h('label', { class: 'check' }, h('input', { type: 'checkbox', checked: UI.codeInactive, onchange: (e) => { UI.codeInactive = e.target.checked; } }), 'Include inactive'),
-  h('span', { class: 'muted' }, `on ${S.cfg.codeSearchEnv}`));
+  h('select', { 'aria-label': 'Environment', onchange: (e) => { UI.codeEnv = e.target.value; } },
+    ...S.cfg.envs.map((e) => h('option', { value: e.id, selected: e.id === (UI.codeEnv || S.cfg.codeSearchEnv) }, e.id)),
+    h('option', { value: 'ALL', selected: UI.codeEnv === 'ALL' }, 'All environments')));
   const out = [form];
   const r = UI.codeResult;
   if (r && r.loading) out.push(h('p', { class: 'muted' }, 'Searching…'));
   else if (r) {
     out.push(h('p', { class: 'muted' }, `${plural(r.hits.length, 'matching line')} · ${r.method === 'api' ? "ServiceNow's code search index" : 'table scan of script fields'}`));
     for (const e of r.errors) out.push(h('p', { class: 'error' }, e));
-    out.push(h('div', { class: 'hits' }, ...r.hits.map((hit) => h('div', { class: 'hit' },
+    const hitRow = (hit) => h('div', { class: 'hit' },
       h('div', { class: 'toolbar', style: 'margin:0' }, h('button', { class: 'link plain', style: 'font-weight:600', onclick: () => api.call('code:open', hit) }, hit.name || hit.sysId),
-        h('span', { class: 'muted' }, `${hit.label} · ${hit.field} · line ${hit.line}`), reviewBtn(S.cfg.codeSearchEnv, hit.table, hit.sysId)),
-      h('code', {}, hit.text)))));
+        h('span', { class: 'muted' }, `${hit.label} · ${hit.field} · line ${hit.line}`), reviewBtn(hit.env || S.cfg.codeSearchEnv, hit.table, hit.sysId)),
+      h('code', {}, hit.text));
+    // All environments: grouped under each one, so a missing or different script stands out.
+    if (r.all) for (const e of S.cfg.envs) {
+      const hs = r.hits.filter((x) => x.env === e.id);
+      out.push(h('h3', { class: 'section-label' }, `${e.id} · ${plural(hs.length, 'line')}`), h('div', { class: 'hits' }, ...hs.map(hitRow)));
+    }
+    else out.push(h('div', { class: 'hits' }, ...r.hits.map(hitRow)));
   } else out.push(h('p', { class: 'muted' }, 'Searches script includes, business rules, client scripts, UI actions and policies, widgets and scripted REST.'));
   return out;
 };

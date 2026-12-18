@@ -2,7 +2,7 @@
 'use strict';
 
 const TOOL_GROUPS = [
-  ['Build', [['execmap', 'What runs on save'], ['catalog', 'Catalog item inspector'], ['widget', 'Widget usage'], ['acl', 'ACL viewer'], ['query', 'Encoded query'], ['snippets', 'Snippets']]],
+  ['Build', [['code', 'Code search'], ['execmap', 'What runs on save'], ['catalog', 'Catalog item inspector'], ['widget', 'Widget usage'], ['acl', 'ACL viewer'], ['query', 'Encoded query'], ['snippets', 'Snippets']]],
   ['Debug', [['logs', 'Log tail'], ['history', 'Record history'], ['email', 'Email & events'], ['slow', 'Slow transactions'], ['rest', 'REST tester'], ['a11y', 'Accessibility check']]],
   ['Compare', [['compare', 'Compare record'], ['props', 'Property compare']]],
   ['Release', [['changes', 'What I changed'], ['ustrack', 'Update set tracker'], ['preflight', 'Update set pre-flight'], ['atf', 'ATF runner'], ['releases', 'Release checklist'], ['clones', 'Clone tracker']]],
@@ -33,14 +33,20 @@ PAGES.tools = function () {
     h('span', { class: 'section-label' }, group),
     ...tools.map(([id, label]) => h('button', { role: 'tab', 'aria-selected': String(TOOLS_UI.tool === id), class: TOOLS_UI.tool === id ? 'primary' : '', onclick: () => { TOOLS_UI.tool = id; render(true); } }, label)))));
   const label = (TOOL_LIST.find(([id]) => id === TOOLS_UI.tool) || [])[1];
-  return [tabs, h('h2', { class: 'toolh' }, label), TOOLS[TOOLS_UI.tool]()];
+  const pinned = (S.store.pinnedTools || []).includes(TOOLS_UI.tool);
+  const pin = h('button', { class: 'icon pin' + (pinned ? ' on' : ''), 'aria-pressed': String(pinned), 'aria-label': pinned ? `Unpin ${label} from the sidebar` : `Pin ${label} to the sidebar`,
+    title: pinned ? 'Pinned to the sidebar. Click to unpin.' : 'Pin to the sidebar', onclick: () => api.call('tools:pin', TOOLS_UI.tool) }, ic('pin'));
+  return [tabs, h('h2', { class: 'toolh' }, label, ' ', pin), TOOLS[TOOLS_UI.tool]()];
 };
+// Code search is a Dev tool now; its old page (shortcut, palette) opens it there.
+PAGES.code = () => { TOOLS_UI.tool = 'code'; return PAGES.tools(); };
 
 /** "Review with Claude" for a script record. */
 const reviewBtn = (envId, table, sysId) => (sysId ? h('button', { class: 'claude small', title: 'Paste this script into your Claude Project for a review', onclick: () => act(() => api.call('tools:review', envId, table, sysId)) }, 'Review') : null);
 const openBtn = (envId, table, sysId) => (sysId ? h('button', { class: 'small', onclick: () => api.call('env:open', envId, `/${table}.do?sys_id=${sysId}`) }, 'Open') : null);
 
 const TOOLS = {
+  code: () => codeSearchPage(),
   changes() {
     const days = h('select', { 'aria-label': 'Period' }, ...[[1, 'Today'], [7, 'Last 7 days'], [30, 'Last 30 days']].map(([d, l]) => h('option', { value: d, selected: d === (TOOLS_UI.days || 7) }, l)));
     return [

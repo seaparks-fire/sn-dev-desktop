@@ -106,6 +106,10 @@ export const DEFAULTS = {
   weekStartsOn: 'mon' as 'mon' | 'sun',
   standupSkipWeekend: true,
   focusMinutes: 25,
+  /** Job timers and timesheets. Off: no timer anywhere (Focus still works, as a countdown). */
+  timeTracking: false,
+  /** Also list Outlook, Teams and Claude in the sidebar (they're always in the header). */
+  sidebarApps: false,
   focusLongMinutes: 50,
   focusSilences: true,
   awayMinutes: 15,
@@ -243,6 +247,7 @@ export const SCHEMA: { id: string; title: string; items: SettingDef[] }[] = [
     { key: 'focusLimit', label: 'Focus items', type: 'number', min: 1, max: 10 },
     { key: 'weekStartsOn', label: 'Week starts on', type: 'select', options: [['mon', 'Monday'], ['sun', 'Sunday']] },
     { key: 'standupSkipWeekend', label: 'On Mondays, "yesterday" means Friday', type: 'bool' },
+    { key: 'timeTracking', label: 'Time tracking', type: 'bool', help: 'Job timers, timesheets and logged hours. Off hides them all; Focus still works as a plain countdown.' },
     { key: 'focusMinutes', label: 'Focus session', type: 'number', min: 5, max: 120, step: 5, unit: 'min' },
     { key: 'focusLongMinutes', label: 'Long focus session', type: 'number', min: 10, max: 240, step: 5, unit: 'min' },
     { key: 'focusSilences', label: 'Silence alerts during a focus session', type: 'bool', help: 'You get one chime when it ends.' },

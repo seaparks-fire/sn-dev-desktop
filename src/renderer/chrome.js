@@ -36,6 +36,7 @@ function badgeFor(id) {
 function sidebar() {
   const slim = !!S.store.sidebarCollapsed;
   document.body.classList.toggle('side-slim', slim);
+  document.body.classList.toggle('no-time', !S.cfg.timeTracking);
   const hidden = new Set(S.cfg.sidebarHidden);
   const items = S.cfg.sidebarItems.filter((id) => !hidden.has(id) || id === 'settings');
   const panel = S.store.panel;
@@ -45,9 +46,11 @@ function sidebar() {
     h('button', { class: 'icon', 'aria-label': slim ? 'Expand sidebar' : 'Collapse sidebar', title: (slim ? 'Expand sidebar' : 'Collapse sidebar') + toggleKey, onclick: () => api.call('sidebar:toggle') },
       h('span', { class: 'ico ico-' + (slim ? 'expand' : 'collapse') })))];
   for (const id of items) {
+    // Browser: the environments below open it. Code search lives in Dev tools. Apps sit in the header (unless also wanted here).
+    if (id === 'browser' || id === 'code' || (WEB_APP[id] && !S.cfg.sidebarApps)) continue;
     const isApp = !!WEB_APP[id];
     const inPanel = isApp && panel.open && panel.app === id;
-    const current = S.section === id; // one current page; an app open in the panel just gets an accent bar
+    const current = S.section === id || (id === 'tools' && S.section === 'code'); // one current page; an app open in the panel just gets an accent bar
     const badge = badgeFor(id);
     out.push(h('button', {
       class: 'navbtn' + (inPanel ? ' in-panel' : ''), 'aria-current': current ? 'page' : null,
@@ -57,6 +60,21 @@ function sidebar() {
       oncontextmenu: isApp ? (e) => { e.preventDefault(); api.call('show', id); } : null,
     }, h('span', { class: 'navlabel' }, h('span', { class: 'ico ico-' + id, 'aria-hidden': 'true' }), h('span', { class: 'navtext' }, SECTION_NAMES[id])),
     badge ? h('span', { class: 'badge' + (isApp ? ' hot' : '') }, badge) : null));
+  }
+  // Tools you pinned from Dev tools: one click straight into the tool. Drag to reorder; right-click for more.
+  for (const id of S.store.pinnedTools || []) {
+    const t = TOOL_LIST.find(([k]) => k === id);
+    if (!t) continue;
+    const current = (S.section === 'tools' || S.section === 'code') && TOOLS_UI.tool === id;
+    out.push(h('button', {
+      class: 'navbtn pinned', 'aria-current': current ? 'page' : null, draggable: 'true', title: t[1],
+      'aria-label': slim ? t[1] : null,
+      onclick: () => { TOOLS_UI.tool = id; api.call('show', 'tools'); render(true); },
+      oncontextmenu: (e) => { e.preventDefault(); api.call('tools:pinMenu', id); },
+      ondragstart: (e) => { e.dataTransfer.setData('text/sndd-tool', id); },
+      ondragover: (e) => { if (e.dataTransfer.types.includes('text/sndd-tool')) e.preventDefault(); },
+      ondrop: (e) => { e.preventDefault(); const from = e.dataTransfer.getData('text/sndd-tool'); if (from && from !== id) api.call('tools:pinMove', from, id); },
+    }, h('span', { class: 'navlabel' }, h('span', { class: 'ico ico-' + (id === 'code' ? 'code' : 'tools'), 'aria-hidden': 'true' }), h('span', { class: 'navtext' }, t[1]))));
   }
   if (S.cfg.showEnvsInSidebar) {
     out.push(h('div', { class: 'label' }, 'Environments'));
@@ -71,7 +89,7 @@ function sidebar() {
   const live = nm && new Date(nm.start) <= new Date();
   const mins = nm ? Math.round((new Date(nm.start) - new Date()) / 60000) : 0;
   const muteText = S.muted ? `Muted until ${new Date(S.store.notify.muteUntil).toLocaleTimeString('en-AU', { hour: 'numeric', minute: '2-digit' })}` : 'Notifications on';
-  const run = S.focusSession ? null : S.store.time.find((e) => !e.end); // a focus session shows its own countdown
+  const run = S.focusSession || !S.cfg.timeTracking ? null : S.store.time.find((e) => !e.end); // a focus session shows its own countdown
   if (slim) {
     // Same status, as icons: timer, next meeting, focus, notifications, Bitwarden.
     out.push(h('div', { class: 'slimstat' },
@@ -134,7 +152,8 @@ function header() {
           } }, S.ext.replace(/^SN Utils /, 'SN Utils: '), ' ▾')
           : h('span', { class: 'meta', title: S.ext }, S.ext.replace(/^SN Utils /, 'SN Utils: ')),
         paused ? h('button', { class: 'warnbtn', onclick: () => api.call('retryLogin', S.env), title: S.authBlocked[S.env] || 'Auto-login paused after a failed attempt' }, 'Retry login') : null,
-        h('button', { onclick: () => act(() => api.call('bw:totp')), title: 'Copy the MFA code from Bitwarden' }, 'MFA code')),
+        h('button', { onclick: () => act(() => api.call('bw:totp')), title: 'Copy the MFA code from Bitwarden' }, 'MFA code'),
+        ...appButtons()),
     ];
   }
   if (WEB_APP[S.section]) {
@@ -146,8 +165,24 @@ function header() {
       h('button', { onclick: () => api.call('nav', 'back'), 'aria-label': 'Back' }, ic('back')),
       h('button', { onclick: () => api.call('nav', 'reload'), 'aria-label': 'Reload' }, ic('reload')))];
   }
-  return [h('h1', {}, SECTION_NAMES[S.section] || ''), h('div', { class: 'end' },
-    h('button', { class: 'ghost', onclick: openPalette, title: 'Jump to anything' }, 'Search or run a command… ', h('kbd', {}, S.cfg.shortcuts.palette || '')))];
+  return [h('h1', {}, S.section === 'code' ? 'Dev tools' : SECTION_NAMES[S.section] || ''), h('div', { class: 'end' },
+    h('button', { class: 'ghost', onclick: openPalette, title: 'Jump to anything' }, 'Search or run a command… ', h('kbd', {}, S.cfg.shortcuts.palette || '')),
+    ...appButtons())];
+}
+
+/** Outlook, Teams and Claude, top right on every page: one click slides the app out, again to close. */
+function appButtons() {
+  const p = S.store.panel;
+  return S.cfg.panelApps.map((id) => {
+    const open = p.open && p.app === id;
+    const n = S.cfg.showBadges ? S.unread[id] || 0 : 0;
+    return h('button', {
+      class: 'appbtn' + (open ? ' on' : ''), 'aria-pressed': String(open),
+      'aria-label': WEB_APP[id] + (n ? ` (${n} unread)` : ''), title: open ? `Close ${WEB_APP[id]}` : `${WEB_APP[id]} in the side panel (right-click: full width)`,
+      onclick: () => api.call('panel:toggle', id),
+      oncontextmenu: (e) => { e.preventDefault(); api.call('show', id); },
+    }, h('span', { class: 'ico ico-' + id, 'aria-hidden': 'true' }), h('span', { class: 'appname' }, WEB_APP[id]), n ? h('span', { class: 'badge hot' }, n > 99 ? '99+' : n) : null);
+  });
 }
 
 // ---------- browser: page tabs with groups ----------

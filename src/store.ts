@@ -35,6 +35,8 @@ export interface Data {
   clones: Record<string, { next?: string; last?: string }>; // by env id, yyyy-mm-dd
   bookmarks: Bookmark[];
   history: HistoryItem[];
+  /** Dev tools pinned to the sidebar, in order. */
+  pinnedTools: string[];
   session: Session;
   bookmarksBar: boolean;
   sidebarCollapsed: boolean;
@@ -45,7 +47,7 @@ export interface Data {
   window: { width: number; height: number; x?: number; y?: number; maximized: boolean } | null;
 }
 
-const EMPTY: Data = { todos: [], focus: [], time: [], notes: {}, closed: [], alerted: {}, snippets: [], requests: [], releases: [], clones: {}, bookmarks: [], history: [], session: { tabs: [], groups: [], active: {} }, bookmarksBar: true, sidebarCollapsed: false, dayStarted: '',
+const EMPTY: Data = { todos: [], focus: [], time: [], notes: {}, closed: [], alerted: {}, snippets: [], requests: [], releases: [], clones: {}, bookmarks: [], history: [], pinnedTools: [], session: { tabs: [], groups: [], active: {} }, bookmarksBar: true, sidebarCollapsed: false, dayStarted: '',
   panel: { open: false, app: 'teams', side: 'right', width: 480, pinned: false },
   notify: {
     outlook: { enabled: true, sound: 'chime' }, teams: { enabled: true, sound: 'pop' }, claude: { enabled: false, sound: 'none' },
