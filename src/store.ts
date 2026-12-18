@@ -3,7 +3,10 @@ import fs from 'fs';
 
 export interface Todo { id: string; text: string; jobSysId?: string; jobNumber?: string; done: boolean; created: string; doneAt?: string }
 export interface TimeEntry { jobSysId: string; jobNumber: string; start: string; end?: string }
-export interface JobNote { number: string; title: string; text: string; updated: string }
+/** html: the formatted note (text is its plain version, for search, Today and Claude). */
+export interface JobNote { number: string; title: string; text: string; html?: string; updated: string; archived?: boolean }
+/** A note not tied to a job; job optionally points at one for context. */
+export interface FreeNote { id: string; title: string; html: string; text: string; created: string; updated: string; archived?: boolean; job?: { sysId: string; number: string } }
 export interface ClosedJob { sysId: string; number: string; title: string; at: string }
 export interface Snippet { id: string; name: string; code: string }
 export interface SavedRequest { id: string; name: string; env: string; method: string; path: string; body: string }
@@ -37,6 +40,8 @@ export interface Data {
   history: HistoryItem[];
   /** Dev tools pinned to the sidebar, in order. */
   pinnedTools: string[];
+  /** Notes not tied to a job. */
+  freeNotes: FreeNote[];
   /** Where the meeting window was last. */
   /** Clone warnings you've dismissed: env -> the clone date dismissed. */
   cloneDismissed?: Record<string, string>;
@@ -51,7 +56,7 @@ export interface Data {
   window: { width: number; height: number; x?: number; y?: number; maximized: boolean } | null;
 }
 
-const EMPTY: Data = { todos: [], focus: [], time: [], notes: {}, closed: [], alerted: {}, snippets: [], requests: [], releases: [], clones: {}, bookmarks: [], history: [], pinnedTools: [], session: { tabs: [], groups: [], active: {} }, bookmarksBar: true, sidebarCollapsed: false, dayStarted: '',
+const EMPTY: Data = { todos: [], focus: [], time: [], notes: {}, closed: [], alerted: {}, snippets: [], requests: [], releases: [], clones: {}, bookmarks: [], history: [], pinnedTools: [], freeNotes: [], session: { tabs: [], groups: [], active: {} }, bookmarksBar: true, sidebarCollapsed: false, dayStarted: '',
   panel: { open: false, app: 'teams', side: 'right', width: 480, pinned: false },
   notify: {
     outlook: { enabled: true, sound: 'chime' }, teams: { enabled: true, sound: 'pop' }, claude: { enabled: false, sound: 'none' },

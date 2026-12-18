@@ -367,13 +367,16 @@ function jobDetail(j) {
     act(() => api.call('work:details', j.sysId)).finally(() => { UI.loadingDetails = null; });
   }
   const r = running();
-  const ta = h('textarea', { rows: 5, 'aria-label': `Notes for ${j.number}`, placeholder: 'Decisions, sys_ids, test steps… (private, kept after the job closes)', oninput: () => {
-    clearTimeout(noteTimer);
-    const text = ta.value;
-    S.store.notes[j.sysId] = { ...(S.store.notes[j.sysId] || { number: j.number, title: j.shortDescription }), text, updated: new Date().toISOString() };
-    noteTimer = setTimeout(() => api.call('note:set', j.sysId, text), 500);
-  } });
-  ta.value = (S.store.notes[j.sysId] || {}).text || '';
+  const cur = S.store.notes[j.sysId] || {};
+  const ta = noteEditor({
+    id: 'jobnote-' + j.sysId, label: `Notes for ${j.number}`, placeholder: 'Decisions, sys_ids, test steps… (private, kept after the job closes)',
+    html: cur.html || htmlFromText(cur.text),
+    onChange: (html, text) => {
+      clearTimeout(noteTimer);
+      S.store.notes[j.sysId] = { ...(S.store.notes[j.sysId] || { number: j.number, title: j.shortDescription }), text, html, updated: new Date().toISOString() };
+      noteTimer = setTimeout(() => api.call('note:set', j.sysId, text, html), 500);
+    },
+  });
   return h('div', { class: 'card' },
     h('div', {}, h('code', { class: 'num' }, j.number), ' ', h('span', { class: 'pill' }, ({ sc_task: 'Catalog task', sc_req_item: 'Requested item', incident: 'Incident' })[j.table]), ' ', h('span', { class: prioClass(j.priority) }, j.priority), ' ', h('span', { class: 'muted' }, j.state)),
     h('h2', {}, j.shortDescription),
@@ -397,7 +400,8 @@ function jobDetail(j) {
     j.notes.length ? j.notes.slice(0, 5).map((n) => h('div', { class: 'note' }, h('div', { class: 'muted' }, `${n.by} · ${n.on} · ${n.type === 'work_notes' ? 'work note' : 'comment'}`), n.text)) : h('div', { class: 'muted' }, 'None'),
     j.notes.length > 5 ? h('details', {}, h('summary', { class: 'muted' }, `${j.notes.length - 5} older`), j.notes.slice(5).map((n) => h('div', { class: 'note' }, h('div', { class: 'muted' }, `${n.by} · ${n.on}`), n.text))) : null,
     h('div', { class: 'muted' }, 'Attachments: ' + (j.attachments.join(', ') || 'none')),
-    h('div', { class: 'section-label' }, 'My notes'),
+    h('div', { class: 'toolbar', style: 'margin:12px 0 4px' }, h('div', { class: 'section-label', style: 'margin:0' }, 'My notes'),
+      cur.text ? h('button', { class: 'link plain tiny', title: 'Formatted for a ServiceNow work note ([code] tags)', onclick: () => api.call('copy', forWorkNote(S.store.notes[j.sysId].html || htmlFromText(S.store.notes[j.sysId].text))) }, 'Copy for a work note') : null),
     ta,
     h('form', { class: 'toolbar', style: 'margin:0', onsubmit: async (e) => {
       e.preventDefault();
@@ -412,23 +416,83 @@ api.on('select-job', (sysId) => { UI.selectedJob = sysId; UI.workFilter = S && S
 
 // ---------- Notes ----------
 
+// Notes: job notes and your own, side by side with an editor. Archive keeps them out of the way without deleting.
+const NOTES = { sel: null, archived: false };
+let freeNoteTimer = null;
+function allNotes() {
+  const jobs = Object.entries(S.store.notes).map(([sysId, n]) => ({ key: 'job:' + sysId, kind: 'job', sysId, title: n.title, number: n.number, text: n.text || '', html: n.html || htmlFromText(n.text), updated: n.updated, archived: !!n.archived }));
+  const free = (S.store.freeNotes || []).map((n) => ({ key: n.id, kind: 'free', title: n.title || 'Untitled', number: n.job ? n.job.number : '', job: n.job, text: n.text || '', html: n.html, updated: n.updated, archived: !!n.archived }));
+  return [...jobs, ...free].sort((a, b) => String(b.updated).localeCompare(String(a.updated)));
+}
+async function newNote() {
+  const id = await api.call('note:new');
+  NOTES.sel = id; NOTES.archived = false;
+  render(true);
+  setTimeout(() => { const t = $('notetitle'); if (t) t.focus(); }, 50);
+}
 PAGES.notes = function () {
   const q = UI.notesQuery.toLowerCase();
-  const notes = Object.entries(S.store.notes)
-    .filter(([, n]) => !q || `${n.number} ${n.title} ${n.text}`.toLowerCase().includes(q))
-    .sort((a, b) => String(b[1].updated).localeCompare(String(a[1].updated)));
-  const input = h('input', { id: 'notesq', type: 'search', value: UI.notesQuery, placeholder: 'Search your job notes', 'aria-label': 'Search notes',
+  const all = allNotes();
+  const list = all.filter((n) => n.archived === NOTES.archived && (!q || `${n.number} ${n.title} ${n.text}`.toLowerCase().includes(q)));
+  if (!list.some((n) => n.key === NOTES.sel)) NOTES.sel = list[0] ? list[0].key : null;
+  const sel = all.find((n) => n.key === NOTES.sel);
+  const input = h('input', { id: 'notesq', type: 'search', value: UI.notesQuery, placeholder: 'Search notes', 'aria-label': 'Search notes',
     oninput: (e) => { UI.notesQuery = e.target.value; render(true); const n = $('notesq'); n.focus(); n.setSelectionRange(n.value.length, n.value.length); } });
-  return [h('div', { class: 'toolbar' }, h('div', { style: 'flex:1 1 320px;max-width:520px' }, input), h('span', { class: 'muted' }, plural(notes.length, 'note'))),
-    notes.length ? null : h('p', { class: 'muted' }, 'Notes you write on a job in My work show up here, and stay after the job closes.'),
-    h('div', { class: 'hits' }, ...notes.map(([sysId, n]) => {
-      const active = allJobs().some((j) => j.sysId === sysId);
-      return h('div', { class: 'hit' },
-        h('div', {}, active ? h('button', { class: 'link', onclick: () => goJob(sysId) }, n.number) : h('code', {}, n.number),
-          ' ', n.title, ' ', h('span', { class: 'muted' }, (active ? '' : 'closed · ') + 'updated ' + new Date(n.updated).toLocaleDateString('en-AU'))),
-        h('div', { class: 'note' }, n.text));
-    }))];
+  const archivedCount = all.filter((n) => n.archived).length;
+  const toolbar = h('div', { class: 'toolbar' },
+    h('button', { class: 'primary', onclick: () => void newNote(), title: 'New note (Ctrl+N)' }, 'New note'),
+    h('div', { style: 'flex:1 1 260px;max-width:420px' }, input),
+    h('div', { class: 'seg', role: 'group', 'aria-label': 'Show' },
+      h('button', { class: NOTES.archived ? '' : 'on', 'aria-pressed': String(!NOTES.archived), onclick: () => { NOTES.archived = false; render(true); } }, 'Notes'),
+      h('button', { class: NOTES.archived ? 'on' : '', 'aria-pressed': String(NOTES.archived), onclick: () => { NOTES.archived = true; render(true); } }, `Archived (${archivedCount})`)),
+    h('div', { style: 'flex:1' }),
+    NOTES.archived ? null : h('button', { onclick: () => act(() => api.call('notes:archiveClosed')), title: 'Notes for jobs that are no longer in My work' }, 'Archive notes for closed jobs'));
+  const items = h('ul', { class: 'plain notelist', role: 'listbox', 'aria-label': 'Notes' }, ...list.map((n) => {
+    const active = n.kind === 'job' && allJobs().some((j) => j.sysId === n.sysId);
+    return h('li', { role: 'option', 'aria-selected': String(n.key === NOTES.sel), class: 'noteitem' + (n.key === NOTES.sel ? ' on' : ''), tabindex: '0',
+      onclick: () => { NOTES.sel = n.key; render(true); }, onkeydown: (e) => { if (e.key === 'Enter') { NOTES.sel = n.key; render(true); } } },
+      h('div', { class: 'ntitle' }, n.number ? h('code', { class: 'num' }, n.number) : null, ' ', n.title),
+      h('div', { class: 'muted tiny' }, (n.kind === 'job' && !active ? 'closed · ' : '') + new Date(n.updated).toLocaleDateString('en-AU', { day: 'numeric', month: 'short' }) + ' · ' + (n.text.split('\n')[0] || 'Empty').slice(0, 80)));
+  }));
+  const editorPane = sel ? noteDetail(sel) : h('div', { class: 'muted', style: 'padding:24px' }, NOTES.archived ? 'No archived notes.' : list.length ? '' : 'No notes yet. New note starts one; notes you write on a job in My work show up here too.');
+  return [toolbar, h('div', { class: 'split notes' }, h('div', { class: 'list' }, items), h('div', { class: 'detail' }, editorPane))];
 };
+
+function noteDetail(n) {
+  const save = (patch) => api.call('note:save', n.key, patch);
+  const editor = noteEditor({
+    id: 'noteedit-' + n.key, label: n.kind === 'job' ? `Notes for ${n.number}` : `Note: ${n.title}`, placeholder: 'Write…', html: n.html,
+    onChange: (html, text) => {
+      clearTimeout(freeNoteTimer);
+      if (n.kind === 'job') {
+        const cur = S.store.notes[n.sysId];
+        S.store.notes[n.sysId] = { ...cur, html, text, updated: new Date().toISOString() };
+        freeNoteTimer = setTimeout(() => api.call('note:set', n.sysId, text, html), 500);
+      } else {
+        const cur = S.store.freeNotes.find((x) => x.id === n.key);
+        if (cur) Object.assign(cur, { html, text, updated: new Date().toISOString() });
+        freeNoteTimer = setTimeout(() => save({ html, text }), 500);
+      }
+    },
+  });
+  const jobs = allJobs();
+  const head = n.kind === 'job'
+    ? h('div', {}, h('code', { class: 'num' }, n.number), ' ', h('strong', {}, n.title), ' ',
+      jobs.some((j) => j.sysId === n.sysId) ? h('button', { class: 'link plain tiny', onclick: () => goJob(n.sysId) }, 'Open job') : h('span', { class: 'muted tiny' }, 'job closed'))
+    : h('div', { class: 'toolbar', style: 'margin:0' },
+      h('input', { id: 'notetitle', value: n.title === 'Untitled' ? '' : n.title, placeholder: 'Title', 'aria-label': 'Note title', style: 'flex:1;font-weight:600',
+        oninput: (e) => { const cur = S.store.freeNotes.find((x) => x.id === n.key); if (cur) cur.title = e.target.value; clearTimeout(freeNoteTimer); freeNoteTimer = setTimeout(() => save({ title: e.target.value }), 400); } }),
+      h('select', { 'aria-label': 'Link to a job', title: 'Link to a job (for context)', onchange: (e) => { const j = jobs.find((x) => x.sysId === e.target.value); void save({ job: j ? { sysId: j.sysId, number: j.number } : null }).then(() => render(true)); } },
+        h('option', { value: '' }, 'No job'), ...jobs.map((j) => h('option', { value: j.sysId, selected: n.job && n.job.sysId === j.sysId }, `${j.number} ${j.shortDescription.slice(0, 40)}`))));
+  return h('div', { class: 'card notecard' }, head, editor,
+    h('div', { class: 'toolbar', style: 'margin:8px 0 0' },
+      h('button', { onclick: () => api.call('copy', forWorkNote(n.html)), title: 'Formatted for a ServiceNow work note ([code] tags)' }, 'Copy for a work note'),
+      h('div', { style: 'flex:1' }),
+      h('button', { onclick: () => act(() => api.call('note:archive', n.key, !n.archived)) }, n.archived ? 'Restore' : 'Archive'),
+      n.archived ? h('button', { class: 'danger', onclick: async () => {
+        if (await askChoice('Delete this note?', `"${n.title}" will be gone for good.`, [['delete', 'Delete'], ['cancel', 'Cancel']]) === 'delete') act(() => api.call('note:delete', n.key));
+      } }, 'Delete permanently') : null));
+}
 
 // ---------- Code search ----------
 

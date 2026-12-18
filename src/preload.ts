@@ -11,7 +11,7 @@ const CHANNELS = new Set([
   'notify:mute', 'notify:test', 'notify:menu', 'focus:start', 'focus:end', 'cal:refresh', 'inbox:refresh', 'feed:clear', 'resume:paused',
   'work:sync', 'work:open', 'work:analyse', 'code:search', 'code:open',
   'todo:add', 'todo:toggle', 'todo:edit', 'todo:move', 'todo:delete', 'todo:clearDone', 'focus:toggle',
-  'timer:start', 'timer:stop', 'note:set', 'text', 'copy',
+  'timer:start', 'timer:stop', 'note:set', 'note:new', 'note:save', 'note:archive', 'note:delete', 'notes:archiveClosed', 'openExternal', 'text', 'copy',
   'tools:changes', 'tools:logs', 'tools:sets', 'tools:preflight', 'tools:releaseNotes', 'tools:rest', 'tools:a11y',
   'tools:atf', 'tools:slow', 'tools:catalog', 'tools:catalogAtf', 'tools:execMap', 'tools:widget', 'tools:query', 'tools:fromGlide',
   'tools:history', 'tools:acl', 'tools:usStatus', 'tools:usFillRelease', 'tools:usBackup', 'tools:email', 'tools:props', 'tools:review', 'tools:compare', 'env:open', 'palette:sysid', 'palette:number',

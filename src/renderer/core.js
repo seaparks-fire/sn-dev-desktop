@@ -150,7 +150,7 @@ function playSound(name, volume = 0.8) {
 const pendingRegions = new Set();
 function typingIn(el) {
   const a = document.activeElement;
-  return a && el.contains(a) && /^(INPUT|TEXTAREA|SELECT)$/.test(a.tagName) && a.type !== 'checkbox';
+  return a && el.contains(a) && (/^(INPUT|TEXTAREA|SELECT)$/.test(a.tagName) || a.isContentEditable) && a.type !== 'checkbox';
 }
 function region(el, build, force) {
   if (!force && typingIn(el)) { pendingRegions.add(el.id); return; }

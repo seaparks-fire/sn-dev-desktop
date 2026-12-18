@@ -860,6 +860,50 @@ export async function run(ctx: any) {
     await call('show', 'browser', 'DEV');
     return { repainted, drawn, splitBounds, splitBtn, unsplit, devX, prodX, prodClass, labels, loginInHistory, portalVisit: !!portalVisit, histRows, afterDelete };
   });
+  // Notes: formatted job notes, clean pasting, standalone notes, archive/restore/delete, copy for a work note; DND during Focus.
+  await step('notesRich', async () => {
+    await call('show', 'work');
+    await ui(`UI.workFilter = 'all'; UI.selectedJob = 't1'; render(true)`);
+    await sleep(200);
+    await ui(`(() => { const e = document.getElementById('jobnote-t1'); e.focus(); e.innerHTML = '<p>Use <b>getCostCentre</b></p><ul class="check"><li>Test in DEV</li></ul>'; e.dispatchEvent(new Event('input', { bubbles: true })); e.blur(); })()`);
+    await sleep(900);
+    const jobHtml = ctx.store.data.notes.t1?.html || '';
+    const jobText = ctx.store.data.notes.t1?.text || '';
+    const cleaned = await ui(`cleanHtml('<p onclick="x()">Hi<script>bad()</script><img src="https://t.example/p.gif"><b class="evil check">B</b><a href="javascript:alert(1)">j</a><a href="https://ok.example/">ok</a></p>')`);
+    const workNote = await ui(`forWorkNote('<p><b>x</b></p>')`);
+    // A note of your own: create, title, text, archive, restore, delete.
+    const id = await call('note:new');
+    await call('note:save', id, { title: 'Meeting prep', html: '<p>Ask about <i>MRVS</i></p>', text: 'Ask about MRVS' });
+    await call('show', 'notes');
+    await sleep(300);
+    const listed = await ui(`[...document.querySelectorAll('.noteitem .ntitle')].map((x) => x.textContent.trim())`);
+    await call('note:archive', id, true);
+    const archivedFlag = !!ctx.store.data.freeNotes.find((n: any) => n.id === id)?.archived;
+    await ui(`NOTES.archived = true; render(true)`);
+    await sleep(200);
+    const archivedList = await ui(`[...document.querySelectorAll('.noteitem .ntitle')].map((x) => x.textContent.trim())`);
+    await call('note:archive', id, false);
+    const restored = !ctx.store.data.freeNotes.find((n: any) => n.id === id)?.archived;
+    await call('note:delete', id);
+    const deleted = !ctx.store.data.freeNotes.some((n: any) => n.id === id);
+    await ui(`NOTES.archived = false; render(true)`);
+    ctx.store.data.notes.zclosed = { number: 'INC0000001', title: 'Old closed job', text: 'done', updated: new Date().toISOString() };
+    const n = await call('notes:archiveClosed');
+    const closedArchived = !!ctx.store.data.notes.zclosed?.archived && !ctx.store.data.notes.t1?.archived;
+    delete ctx.store.data.notes.zclosed;
+    await shot('11-notes');
+    // Do not disturb: an alert during Focus is held, then summarised when it ends.
+    await call('focus:start', 25);
+    const before = ctx.smoke.notifications.length;
+    const teams = ctx.appView('teams').webContents;
+    await teams.executeJavaScript(`new Notification('Pat Caller', { body: 'quick question' }); true`);
+    await sleep(600);
+    const duringFocus = ctx.smoke.notifications.slice(before).filter((x: any) => x.kind === 'teams').length;
+    await call('focus:end');
+    await sleep(200);
+    const summary = ctx.smoke.notifications.slice(before).map((x: any) => x.body).join(' | ');
+    return { jobHtml, jobText, cleaned, workNote, listed, archivedFlag, archivedList, restored, deleted, n, closedArchived, duringFocus, summary };
+  });
   await step('extTabs', async () => {
     const { webContents } = await import('electron');
     const env = ctx.cfg.envs.find((e: any) => e.id === 'DEV');

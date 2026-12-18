@@ -369,3 +369,24 @@ body.on-prod #header { background: color-mix(in srgb, var(--danger) 18%, var(--b
 .histrow .dot { width: 8px; height: 8px; border-radius: 50%; flex: none; }
 .histrow button.icon { opacity: 0; }
 .histrow:hover button.icon, .histrow button.icon:focus { opacity: 1; }
+/* Notes */
+.notebox { border: 1px solid var(--line); border-radius: 8px; overflow: hidden; background: var(--bg); }
+.notebar { display: flex; flex-wrap: wrap; gap: 2px; padding: 4px; border-bottom: 1px solid var(--line); background: var(--bg2); }
+.notebar button.icon { min-width: 30px; font-size: 13px; }
+.noteedit { min-height: 140px; padding: 10px 12px; outline: none; line-height: 1.5; overflow-wrap: anywhere; }
+.noteedit:empty::before { content: attr(data-placeholder); color: var(--muted); }
+.noteedit pre { background: var(--bg2); padding: 8px 10px; border-radius: 6px; font: 12px/1.45 ui-monospace, Consolas, monospace; white-space: pre-wrap; }
+.noteedit table { border-collapse: collapse; margin: 6px 0; }
+.noteedit td, .noteedit th { border: 1px solid var(--line); padding: 4px 8px; min-width: 60px; }
+.noteedit ul.check { list-style: none; padding-left: 4px; }
+.noteedit ul.check > li { position: relative; padding-left: 24px; }
+.noteedit ul.check > li::before { content: ''; position: absolute; left: 2px; top: .3em; width: 13px; height: 13px; border: 1.5px solid var(--muted); border-radius: 3px; cursor: pointer; }
+.noteedit ul.check > li.done { color: var(--muted); text-decoration: line-through; }
+.noteedit ul.check > li.done::before { background: var(--accent); border-color: var(--accent); }
+.split.notes .list { max-width: 360px; }
+.notelist .noteitem { padding: 8px 10px; border-radius: 8px; cursor: pointer; }
+.notelist .noteitem.on { background: var(--sel); }
+.notelist .noteitem:hover { background: var(--hover); }
+.notelist .ntitle { font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.notecard .noteedit { min-height: 320px; }
+button.danger { color: var(--danger); border-color: var(--danger); }

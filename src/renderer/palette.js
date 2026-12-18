@@ -91,6 +91,8 @@ function paletteItems(raw) {
   for (const t of S.browser.tabs) add('Tab', `${shortTitle(t.title)}`, () => api.call('tab:select', t.id).then(() => api.call('show', 'browser')), { hint: S.env, keywords: t.url });
   for (const b of S.store.bookmarks) add('Bookmark', b.title, () => api.call('bm:open', b.id, false), { hint: b.path, keywords: b.path + ' ' + b.folder });
   for (const s of S.store.snippets) add('Snippet', `Copy: ${s.name}`, () => api.call('copy', s.code), { keywords: s.code.slice(0, 200) });
+  cmd('New note', () => api.call('show', 'notes').then(() => newNote()), 'write');
+  for (const n of S.store.freeNotes || []) if (!n.archived) add('Note', n.title || 'Untitled', () => { NOTES.sel = n.id; NOTES.archived = false; api.call('show', 'notes'); }, { keywords: (n.text || '').slice(0, 300) });
   for (const [sysId, n] of Object.entries(S.store.notes)) add('Note', `${n.number} ${n.title}`, () => (allJobs().some((j) => j.sysId === sysId) ? goJob(sysId) : (UI.notesQuery = n.number, api.call('show', 'notes'))), { keywords: n.text.slice(0, 300) });
   for (const hst of P.history) add('History', hst.title || hst.url, () => api.call('history:open', hst.env, hst.url), { hint: hst.env, keywords: hst.url });
 

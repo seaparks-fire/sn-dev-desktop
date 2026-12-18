@@ -543,12 +543,24 @@ function startFocus(minutes: number, sysId?: string) {
   focusTimer = setTimeout(() => endFocus(true), minutes * 60_000);
   push(`Focus for ${minutes} min${job ? ` on ${job.number}` : ''}.${cfg.focusSilences ? ' Alerts are silenced until it ends.' : ''}`);
 }
+const heldDuringFocus: { kind: NotifyKind; title: string }[] = [];
+/** "While you focused: 3 Teams messages, 1 email" (one line, then cleared). */
+function heldSummary() {
+  if (!heldDuringFocus.length) return '';
+  const names: Record<NotifyKind, [string, string]> = { teams: ['Teams message', 'Teams messages'], outlook: ['email', 'emails'], claude: ['Claude reply', 'Claude replies'], jobs: ['job update', 'job updates'], meetings: ['meeting reminder', 'meeting reminders'] };
+  const counts = new Map<NotifyKind, number>();
+  for (const x of heldDuringFocus) counts.set(x.kind, (counts.get(x.kind) ?? 0) + 1);
+  heldDuringFocus.length = 0;
+  return 'While you focused: ' + [...counts].map(([k, n]) => `${n} ${names[k][n === 1 ? 0 : 1]}`).join(', ') + '.';
+}
 function endFocus(finished: boolean) {
   if (focusTimer) clearTimeout(focusTimer);
   focusTimer = null;
   const s = state.focusSession;
   state.focusSession = null;
-  if (finished && s) notify('jobs', 'Focus session done', `${s.minutes} min${s.jobNumber ? ` on ${s.jobNumber}` : ''}. Take a break, then pick the next thing.`, () => void show('today'), true);
+  const held = heldSummary();
+  if (finished && s) notify('jobs', 'Focus session done', `${s.minutes} min${s.jobNumber ? ` on ${s.jobNumber}` : ''}. ${held || 'Take a break, then pick the next thing.'}`, () => void show('today'), true);
+  else if (held) notify('jobs', 'Focus ended', held, () => void show('today'), true);
   push();
 }
 
@@ -561,7 +573,12 @@ const NOTIFY_KEYS: Record<NotifyKind, ['notifyOutlook' | 'notifyTeams' | 'notify
 function notify(kind: NotifyKind, title: string, body: string, onClick?: () => void, force = false): boolean {
   const [onKey, soundKey] = NOTIFY_KEYS[kind];
   // "force" gets through focus sessions and quiet hours, but never past the on/off switch or a manual mute.
-  if (!cfg[onKey] || manuallyMuted() || (!force && muted())) return false;
+  if (!cfg[onKey] || manuallyMuted()) return false;
+  if (!force && muted()) {
+    // Held during a focus session: you get one summary when it ends.
+    if (state.focusSession && cfg.focusSilences) heldDuringFocus.push({ kind, title });
+    return false;
+  }
   const sound = cfg[soundKey];
   const silent = sound !== 'system';
   if (isSmoke()) smoke.notifications.push({ kind, title, body, silent });
@@ -2008,13 +2025,51 @@ function registerIpc() {
     save();
   });
   handle('timer:stop', () => { stopTimer(); save(); });
-  handle('note:set', (sysId: string, text: string) => {
+  handle('note:set', (sysId: string, text: string, html?: string) => {
     const j = jobOf(sysId);
     const prev = store.data.notes[sysId];
     if (!text.trim()) delete store.data.notes[sysId];
-    else store.data.notes[sysId] = { number: j?.number ?? prev?.number ?? '', title: j?.shortDescription ?? prev?.title ?? '', text, updated: new Date().toISOString() };
+    else store.data.notes[sysId] = { number: j?.number ?? prev?.number ?? '', title: j?.shortDescription ?? prev?.title ?? '', text, html: html ?? prev?.html, updated: new Date().toISOString(), archived: prev?.archived };
     store.save(); // no push: the renderer already has the text, and a re-render would interrupt typing
   });
+  // Notes not tied to a job, and archiving (any note). "job:<sys_id>" names a job's note.
+  const free = () => (store.data.freeNotes ??= []);
+  handle('note:new', (title?: string) => {
+    const now = new Date().toISOString();
+    const n = { id: 'n' + Date.now().toString(36) + Math.random().toString(36).slice(2, 6), title: String(title ?? ''), html: '', text: '', created: now, updated: now };
+    free().unshift(n);
+    store.save();
+    push();
+    return n.id;
+  });
+  handle('note:save', (id: string, patch: { title?: string; html?: string; text?: string; job?: { sysId: string; number: string } | null }) => {
+    const n = free().find((x) => x.id === id);
+    if (!n) return;
+    if (patch.title !== undefined) n.title = String(patch.title).slice(0, 200);
+    if (patch.html !== undefined) { n.html = String(patch.html); n.text = String(patch.text ?? ''); }
+    if (patch.job !== undefined) n.job = patch.job ?? undefined;
+    n.updated = new Date().toISOString();
+    store.save(); // no push while typing
+  });
+  handle('note:archive', (key: string, on: boolean) => {
+    if (key.startsWith('job:')) { const n = store.data.notes[key.slice(4)]; if (n) n.archived = !!on; } else { const n = free().find((x) => x.id === key); if (n) n.archived = !!on; }
+    store.save();
+    push(on ? 'Note archived' : 'Note restored');
+  });
+  handle('note:delete', (key: string) => {
+    if (key.startsWith('job:')) delete store.data.notes[key.slice(4)]; else store.data.freeNotes = free().filter((x) => x.id !== key);
+    store.save();
+    push('Note deleted');
+  });
+  handle('notes:archiveClosed', () => {
+    const active = new Set(allJobs().map((j) => j.sysId));
+    let n = 0;
+    for (const [sysId, note] of Object.entries(store.data.notes)) if (!active.has(sysId) && !note.archived) { note.archived = true; n++; }
+    store.save();
+    push(n ? `Archived ${n} note${n === 1 ? '' : 's'} for closed jobs` : 'No notes for closed jobs to archive');
+    return n;
+  });
+  handle('openExternal', (url: string) => openExternal(String(url)));
   handle('text', (kind: 'week' | 'wrap' | 'standup') => {
     const now = new Date();
     return kind === 'week' ? weekText(store.data, now, cfg.weekStartsOn) : kind === 'wrap' ? wrapText(store.data, state.jobs, now) : standupText(store.data, state.jobs, now, cfg.standupSkipWeekend);
