@@ -342,3 +342,4 @@ body.no-time .timeonly { display: none !important; }
 .appbtn .badge { margin-left: 2px; }
 @media (max-width: 1100px) { .appbtn .appname { display: none; } }
 .toolh .pin { vertical-align: middle; }
+.meetingnext.next { opacity: .85; }

@@ -271,8 +271,8 @@ function meetingsCard(now) {
       const nowOn = !m.allDay && new Date(m.start) <= now && !past;
       return h('li', { class: past ? 'past' : nowOn ? 'now' : '' },
         h('span', { class: 'mtime' }, m.allDay ? 'All day' : rangeOf(m.start, m.end)),
-        h('button', { class: 'link plain', onclick: () => openApp(m.online ? 'teams' : 'outlook'), title: m.online ? 'Opens Teams' : 'Opens Outlook' }, m.title),
-        m.online ? h('span', { class: 'pill tiny' }, 'online') : null,
+        h('button', { class: 'link plain', onclick: () => api.call('meeting:open', m.id), title: 'Open in Outlook' }, m.title),
+        m.online && !past ? h('button', { class: 'small', onclick: () => act(() => api.call('meeting:join', m.id)), title: 'Join in its own window' }, 'Join') : m.online ? h('span', { class: 'pill tiny' }, 'online') : null,
         nowOn ? h('span', { class: 'pill tiny p3' }, 'now') : null);
     })) : null,
     S.calendar.signIn || S.m365Status

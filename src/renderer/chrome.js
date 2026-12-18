@@ -88,6 +88,11 @@ function sidebar() {
   const nm = S.meetings.find((m) => !m.allDay && new Date(m.end) > new Date());
   const live = nm && new Date(nm.start) <= new Date();
   const mins = nm ? Math.round((new Date(nm.start) - new Date()) / 60000) : 0;
+  // While a meeting is on, also show the one after it (today only).
+  const after = live ? S.meetings.find((m) => !m.allDay && m.id !== nm.id && new Date(m.start) > new Date()) : null;
+  const afterMins = after ? Math.round((new Date(after.start) - new Date()) / 60000) : 0;
+  const hm = (iso) => new Date(iso).toLocaleTimeString('en-AU', { hour: 'numeric', minute: '2-digit' });
+  const until = (n) => (n >= 60 ? `${Math.floor(n / 60)}h` : `${n}m`);
   const muteText = S.muted ? `Muted until ${new Date(S.store.notify.muteUntil).toLocaleTimeString('en-AU', { hour: 'numeric', minute: '2-digit' })}` : 'Notifications on';
   const run = S.focusSession || !S.cfg.timeTracking ? null : S.store.time.find((e) => !e.end); // a focus session shows its own countdown
   if (slim) {
@@ -95,7 +100,7 @@ function sidebar() {
     out.push(h('div', { class: 'slimstat' },
       run ? h('button', { class: 'icon on timerslim', onclick: () => goJob(run.jobSysId), title: `Timer on ${run.jobNumber}: click to open the job`, 'aria-label': `Timer running on ${run.jobNumber}` },
         h('span', { class: 'ico ico-timer' }), h('span', { class: 'tiny', 'data-since': run.start }, shortDur(Date.now() - new Date(run.start)))) : null,
-      nm ? h('button', { class: 'icon' + (live || mins <= 10 ? ' warn' : ''), onclick: () => openApp(nm.online ? 'teams' : 'outlook'), title: live ? `Now: ${nm.title}` : `${new Date(nm.start).toLocaleTimeString('en-AU', { hour: 'numeric', minute: '2-digit' })} ${nm.title}`, 'aria-label': `Next meeting: ${nm.title}` },
+      nm ? h('button', { class: 'icon' + (live || mins <= 10 ? ' warn' : ''), onclick: () => api.call('meeting:open', nm.id), title: (live ? `Now: ${nm.title}` : `${hm(nm.start)} ${nm.title}`) + (after ? `\nNext: ${hm(after.start)} ${after.title}` : ''), 'aria-label': `Next meeting: ${nm.title}` },
         h('span', { class: 'ico ico-clock' }), live ? h('span', { class: 'tiny' }, 'now') : h('span', { class: 'tiny' }, mins >= 60 ? `${Math.floor(mins / 60)}h` : `${mins}m`)) : null,
       S.focusSession ? h('button', { class: 'icon on', onclick: () => api.call('focus:end'), title: `Focus${S.focusSession.jobNumber ? ' on ' + S.focusSession.jobNumber : ''}: click to end`, 'aria-label': 'End focus session' },
         h('span', { class: 'tiny', 'data-until': S.focusSession.until }, fmtLeft(new Date(S.focusSession.until) - Date.now()))) : null,
@@ -114,10 +119,14 @@ function sidebar() {
       h('button', { class: 'icon', onclick: () => act(() => api.call('timer:stop')), title: 'Stop the timer', 'aria-label': `Stop the timer on ${run.jobNumber}` }, '■')));
   }
   if (nm) {
-    out.push(h('button', { class: 'navbtn small meetingnext' + (live || mins <= 10 ? ' soon' : ''), onclick: () => openApp(nm.online ? 'teams' : 'outlook'), title: nm.title },
+    out.push(h('button', { class: 'navbtn small meetingnext' + (live || mins <= 10 ? ' soon' : ''), onclick: () => api.call('meeting:open', nm.id), title: `${nm.title}: open in Outlook` },
       h('span', { class: 'mlabel' }, h('span', { class: 'ico ico-clock', 'aria-hidden': 'true' }),
-        h('span', { class: 'mtext' }, live ? `Now: ${nm.title}` : `${new Date(nm.start).toLocaleTimeString('en-AU', { hour: 'numeric', minute: '2-digit' })} ${nm.title}`)),
-      live ? null : h('span', { class: 'badge' }, mins >= 60 ? `${Math.floor(mins / 60)}h` : `${mins}m`)));
+        h('span', { class: 'mtext' }, live ? `Now: ${nm.title}` : `${hm(nm.start)} ${nm.title}`)),
+      live ? h('span', { class: 'badge' }, `${until(Math.max(0, Math.round((new Date(nm.end) - new Date()) / 60000)))} left`) : h('span', { class: 'badge' }, until(mins))));
+    if (after) out.push(h('button', { class: 'navbtn small meetingnext next', onclick: () => api.call('meeting:open', after.id), title: `${after.title}: open in Outlook` },
+      h('span', { class: 'mlabel' }, h('span', { class: 'ico ico-clock', 'aria-hidden': 'true' }),
+        h('span', { class: 'mtext' }, `Next: ${hm(after.start)} ${after.title}`)),
+      h('span', { class: 'badge' }, until(afterMins))));
   }
   if (S.focusSession) {
     out.push(h('div', { class: 'focusbox' },

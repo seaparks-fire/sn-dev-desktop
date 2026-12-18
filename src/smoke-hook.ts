@@ -246,6 +246,44 @@ export async function run(ctx: any) {
     return { signedIn, okAttempt, paused, triesWhileBad, triesAfterPause, resumed, status: ctx.state.m365Status };
   });
   // Clicking an alert or a Today row goes to that chat or email.
+  // Outlook: a hidden page reads the inbox (even with an email open in the panel) and the Inbox unread count;
+  // meetings show Now + Next, open their event, and join in their own window with Teams-only camera/mic.
+  await step('outlookReader', async () => {
+    const { BrowserWindow } = await import('electron');
+    await fetch(`${base}/test-unread?n=7`);
+    const outlook = ctx.appView('outlook').webContents;
+    await outlook.loadURL(`${base}/dev/some_email_open`); // the panel shows something other than the list
+    await call('inbox:refresh');
+    const unread = ctx.unread.outlook;
+    const inboxRead = ctx.state.inbox.length > 0 && !ctx.state.inboxStatus;
+    await sleep(200);
+    const badge = await ui(`[...document.querySelectorAll('.appbtn')].find((b) => /Outlook/.test(b.getAttribute('aria-label'))).getAttribute('aria-label')`);
+    const opened = await call('mail:open', 'c2', 'Contractor access');
+    const mail = await outlook.executeJavaScript(`window.opened || ''`).catch(() => '');
+    // Meeting now + next.
+    await fetch(`${base}/test-cal?now=1`);
+    await call('cal:refresh');
+    await sleep(300);
+    const side = await ui(`document.getElementById('nav').innerText`);
+    const sprint = ctx.state.meetings.find((m: any) => m.title === 'Sprint planning');
+    await call('meeting:open', sprint.id);
+    const event = await outlook.executeJavaScript(`window.openedEvent || ''`).catch(() => '');
+    const panelOutlook = ctx.store.data.panel.open && ctx.store.data.panel.app === 'outlook';
+    await call('meeting:join', sprint.id);
+    const mw = await until(() => BrowserWindow.getAllWindows().find((w) => /meetup-join/.test(w.webContents.getURL())), 15000);
+    const joinUrl = mw ? mw.webContents.getURL().replace(base, '') : '';
+    const separate = !!mw && mw !== ctx.win;
+    // Permission state, not getUserMedia: the test machine has no microphone at all.
+    const mediaInMeeting = mw ? await mw.webContents.executeJavaScript(`navigator.permissions.query({ name: 'microphone' }).then((p) => p.state)`) : '';
+    const mediaInOutlook = await outlook.executeJavaScript(`navigator.permissions.query({ name: 'microphone' }).then((p) => p.state)`).catch((e: Error) => e.message);
+    mw?.close();
+    await fetch(`${base}/test-cal?now=0`);
+    await fetch(`${base}/test-unread?n=4`);
+    await call('cal:refresh');
+    await outlook.loadURL(`${base}/outlook`);
+    await ctx.setPanel({ open: true, app: 'teams' });
+    return { unread, inboxRead, badge, opened, mail, side, event, panelOutlook, joinUrl, separate, mediaInMeeting, mediaInOutlook };
+  });
   await step('openItems', async () => {
     const teamsNote = await until(() => ctx.state.feed.find((f: any) => f.app === 'teams'), 6000);
     if (!teamsNote) return { teamsNote: false };

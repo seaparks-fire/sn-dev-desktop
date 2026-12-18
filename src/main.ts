@@ -2,7 +2,7 @@ import path from 'path';
 import fs from 'fs';
 import {
   app, BrowserWindow, WebContentsView, ipcMain, session, shell, clipboard, Notification, powerMonitor, globalShortcut,
-  dialog, Menu, Tray, nativeImage, nativeTheme, screen, net,
+  dialog, Menu, Tray, nativeImage, nativeTheme, screen, net, desktopCapturer,
 } from 'electron';
 import { loadConfig, saveConfig, configPath, Config, Env } from './config';
 import { SCHEMA, DEFAULTS, SettingKey, validate, validateEnvs, parseAccelerator, matches, toElectronAccelerator, ShortcutAction, SHORTCUT_ACTIONS } from './settings';
@@ -28,7 +28,7 @@ import { startUpdater, UpdateState } from './updater';
 import { inspectCatalogItem, catalogMarkdown, executionMap, widgetUsage, runQuery, recordHistory, aclView, updateSetStatus, emailTrace, findProperties, compareProperties, reviewPrompt } from './devtools2';
 import { explainText, toGlideRecord, fromGlideRecord } from './query';
 import { msStepScript } from './inject';
-import { Meeting, Mail, meetingsFromLabels, meetingsFromIcs, parseMailItems, nextMeeting, currentMeeting, READ_CALENDAR, READ_INBOX, openItemScript } from './calendar';
+import { Meeting, Mail, meetingsFromLabels, meetingsFromIcs, parseMailItems, nextMeeting, currentMeeting, READ_CALENDAR, READ_INBOX, READ_UNREAD, READ_JOIN_LINK, openEventScript, openItemScript } from './calendar';
 
 // Heights shared with the renderer (it draws these strips; web views sit below them).
 const L = { sidebar: 200, slim: 56, minMain: 720, toast: 340, header: 44, tabstrip: 34, toolbar: 38, bookmarks: 30, banner: 30, panelHead: 40, handle: 6 };
@@ -200,9 +200,21 @@ function prepareAppSession(partition: string) {
   // Teams treats a browser that says "Electron" as its own desktop app and shows a blank page, so present as plain Chrome.
   ses.setUserAgent(plainChromeUA(app.userAgentFallback, app.getName()));
   // Notifications go through our shim; calls need mic/camera; copying needs clipboard writes.
-  const allowed = new Set(['notifications', 'media', 'clipboard-sanitized-write', 'fullscreen']);
-  ses.setPermissionRequestHandler((_wc, perm, cb) => cb(allowed.has(perm)));
-  ses.setPermissionCheckHandler((_wc, perm) => allowed.has(perm));
+  // Camera, mic and screen sharing only for Teams' own pages (calls and meetings).
+  const allowed = new Set(['notifications', 'clipboard-sanitized-write', 'fullscreen']);
+  const teamsPage = (url: string) => { try { return isTeamsHost(new URL(url).hostname) || (isSmoke() && /\/(teams|l\/meetup-join)/.test(new URL(url).pathname)); } catch { return false; } };
+  const ok = (perm: string, url: string) => allowed.has(perm) || ((perm === 'media' || perm === 'display-capture') && teamsPage(url));
+  ses.setPermissionRequestHandler((wc, perm, cb, details) => cb(ok(perm, details.requestingUrl || wc.getURL())));
+  ses.setPermissionCheckHandler((wc, perm, origin, details) => ok(perm, details?.requestingUrl || wc?.getURL() || origin || ''));
+  // Electron has no screen picker of its own: offer screens and windows in a menu.
+  ses.setDisplayMediaRequestHandler((req, cb) => {
+    if (!teamsPage(req.frame?.url ?? '')) return cb({});
+    void desktopCapturer.getSources({ types: ['screen', 'window'] }).then((sources) => {
+      let chosen = false;
+      Menu.buildFromTemplate(sources.map((s) => ({ label: s.name, click: () => { chosen = true; cb({ video: s }); } })))
+        .popup({ window: BrowserWindow.getFocusedWindow() ?? win, callback: () => { setTimeout(() => { if (!chosen) cb({}); }, 0); } });
+    }).catch(() => cb({}));
+  });
   ses.setSpellCheckerLanguages([cfg.spellcheckLanguage]);
 }
 
@@ -234,7 +246,76 @@ function openLink(url: string) {
   const real = unwrapLink(url);
   const env = envForUrl(real);
   if (env) void openEnvUrl(env.id, real);
+  else if (isMeetingLink(real)) openMeetingWindow(real);
   else openExternal(url); // not ours: keep the Safe Links check
+}
+
+function isTeamsHost(host: string) {
+  return /^teams\.(microsoft|live)\.com$|^teams\.cloud\.microsoft$/i.test(host);
+}
+/** A Teams meeting join link (from Outlook, a Teams chat, or a calendar event). */
+function isMeetingLink(url: string) {
+  try {
+    const u = new URL(url);
+    return ((u.protocol === 'https:' && isTeamsHost(u.hostname)) || isSmoke()) && /\/l\/meetup-join\/|\/meet\//i.test(u.pathname);
+  } catch { return false; }
+}
+
+// ---------- meetings: their own window ----------
+
+let meetingWin: BrowserWindow | null = null;
+/** Joins in a separate window (same Microsoft sign-in), so the side panel stays free for chat during the call. */
+function openMeetingWindow(url: string) {
+  if (meetingWin && !meetingWin.isDestroyed()) { void meetingWin.loadURL(url); meetingWin.show(); meetingWin.focus(); return; }
+  prepareAppSession(WEB_APPS.teams.partition);
+  const b = store.data.meetingBounds;
+  meetingWin = new BrowserWindow({
+    ...(b ?? { width: 1100, height: 760 }), minWidth: 480, minHeight: 360, title: 'Meeting', autoHideMenuBar: true, backgroundColor: '#111318',
+    webPreferences: { partition: WEB_APPS.teams.partition, contextIsolation: true, sandbox: true, backgroundThrottling: false },
+  });
+  const mw = meetingWin;
+  mw.webContents.setWindowOpenHandler(({ url: u }) => { openLink(u); return { action: 'deny' }; });
+  mw.on('close', () => { store.data.meetingBounds = mw.getBounds(); saveSoon(); });
+  mw.on('closed', () => { if (meetingWin === mw) meetingWin = null; });
+  void mw.loadURL(url);
+}
+
+/** Opens a meeting's details in the Outlook panel (with Outlook's own Join button). Falls back to today's calendar. */
+async function openMeeting(id: string) {
+  const m = state.meetings.find((x) => x.id === id);
+  const wc = await readyApp('outlook');
+  if (!wc) return false;
+  await wc.loadURL(new URL('/calendar/view/day', cfg.outlookUrl).toString()).catch(() => undefined);
+  if (!m) return false;
+  for (let i = 0; i < 30; i++) {
+    if (await wc.executeJavaScript(openEventScript(m.label ?? '', m.title)).catch(() => false)) return true;
+    await pause(500);
+  }
+  push(`Couldn't find "${m.title}" in Outlook's calendar, so it's showing today instead.`);
+  return false;
+}
+
+/** Joins straight from the event's Teams link (read from Outlook, hidden); else opens the event so you can press Join. */
+async function joinMeeting(id: string) {
+  const m = state.meetings.find((x) => x.id === id);
+  if (!m) return false;
+  const link = await withReader(async (wc) => {
+    await wc.loadURL(new URL('/calendar/view/day', cfg.outlookUrl).toString()).catch(() => undefined);
+    for (let i = 0; i < 30; i++) {
+      if (await wc.executeJavaScript(openEventScript(m.label ?? '', m.title)).catch(() => false)) break;
+      await pause(500);
+    }
+    for (let i = 0; i < 20; i++) {
+      const href = await wc.executeJavaScript(READ_JOIN_LINK).catch(() => null);
+      if (href) return String(href);
+      await pause(500);
+    }
+    return null;
+  });
+  if (link && isMeetingLink(link)) { openMeetingWindow(link); return true; }
+  await openMeeting(id);
+  push('No Teams link found on that event: press Join in Outlook.');
+  return false;
 }
 
 async function openEnvUrl(envId: string, url: string) {
@@ -250,10 +331,34 @@ const MS_LOGIN = /^login\.(microsoftonline|microsoft|live)\.com$/i;
 function isMsLogin(url: string) {
   try {
     const u = new URL(url);
-    return (u.protocol === 'https:' && MS_LOGIN.test(u.hostname)) || (isSmoke() && u.pathname.startsWith('/ms-login'));
+    const extra = cfg.m365SignInHosts.split(',').map((h) => h.trim().toLowerCase()).filter(Boolean);
+    return (u.protocol === 'https:' && (MS_LOGIN.test(u.hostname) || extra.includes(u.hostname.toLowerCase()))) || (isSmoke() && u.pathname.startsWith('/ms-login'));
   } catch { return false; }
 }
 const msBusy = new WeakSet<Electron.WebContents>();
+/** Which step each sign-in reached (never passwords): Options › Self-test shows it, and it's the first thing to check when it fails. */
+function msLog(event: string) {
+  try {
+    const f = path.join(app.getPath('userData'), 'm365-signin.log');
+    const lines = (fs.existsSync(f) ? fs.readFileSync(f, 'utf8').split('\n').filter(Boolean) : []).slice(-199);
+    lines.push(`${new Date().toISOString()} ${event}`);
+    fs.writeFileSync(f, lines.join('\n') + '\n');
+  } catch { /* logging must never break sign-in */ }
+}
+function msLogTail(n = 5) {
+  try { return fs.readFileSync(path.join(app.getPath('userData'), 'm365-signin.log'), 'utf8').trim().split('\n').slice(-n); } catch { return []; }
+}
+const MS_ITEM_SITES = ['https://login.microsoftonline.com/', 'https://outlook.office.com/', 'https://login.microsoft.com/', 'https://www.office.com/', 'https://www.microsoft.com/'];
+/** The Bitwarden login for Microsoft 365: the named item, else the first saved for a Microsoft sign-in, Outlook or Office address. */
+async function msItem() {
+  if (cfg.m365BitwardenItem) return bw.item(cfg.m365BitwardenItem, MS_ITEM_SITES[0]);
+  for (const site of MS_ITEM_SITES) {
+    try { return await bw.item(undefined, site); } catch (e) {
+      if (/logins match/.test((e as Error).message)) throw new Error(`${(e as Error).message.replace(/ Put the name.*$/, '')} Put its name in Options › Outlook & Teams`);
+    }
+  }
+  throw new Error('no Bitwarden login saved for login.microsoftonline.com, outlook.office.com, office.com or microsoft.com. Add one of those as a website on your Microsoft item, or put its name in Options › Outlook & Teams');
+}
 let msPaused = false;
 let msPasswordAt = 0;
 
@@ -264,16 +369,22 @@ async function msSignIn(wc: Electron.WebContents) {
   msBusy.add(wc);
   try {
     let item;
-    try { item = await bw.item(cfg.m365BitwardenItem || undefined, 'https://login.microsoftonline.com/'); } catch (e) {
-      state.m365Status = `Microsoft 365: ${(e as Error).message}. Set the item under Options › Outlook & Teams.`;
+    msLog(`sign-in page ${new URL(wc.getURL()).hostname}`);
+    try { item = await msItem(); } catch (e) {
+      msLog(`no Bitwarden item: ${(e as Error).message}`);
+      state.m365Status = `Microsoft 365: ${(e as Error).message}.`;
       return push();
     }
+    msLog(`using Bitwarden item "${item.name}"`);
+    let last = '';
     // Microsoft swaps steps (email, password, account picker, Authenticator) without loading a new page: follow along for up to ~30 s.
     for (let i = 0; i < 45 && !wc.isDestroyed() && isMsLogin(wc.getURL()); i++) {
       const host = new URL(wc.getURL()).hostname;
       const step = await wc.executeJavaScript(msStepScript(host, item.username, item.password, Date.now() - msPasswordAt > 60_000)).catch(() => 'other');
+      if (step !== last && step !== 'other') { msLog(`step: ${step}`); last = step; }
       if (step === 'error' || step === 'password-again') {
         msPaused = true;
+        msLog('paused after a failed attempt');
         state.m365Status = 'Microsoft sign-in didn\'t work, so auto sign-in is paused (so your account isn\'t locked). Check the Bitwarden item, then press Sign in to Microsoft 365.';
         return push();
       }
@@ -285,6 +396,7 @@ async function msSignIn(wc: Electron.WebContents) {
 
 /** Signed in (left Microsoft's sign-in page): bring the other app and Today's meetings and email up to date. */
 function onM365SignedIn(from: Electron.WebContents) {
+  msLog('signed in');
   state.m365Status = '';
   msPasswordAt = 0; // it worked: a later sign-in may type the password again
   for (const n of ['outlook', 'teams'] as const) {
@@ -349,6 +461,8 @@ function appView(name: WebAppName): WebContentsView {
   });
   wc.on('page-title-updated', (_e, title) => {
     const m = title.match(/^\((\d+)\)/);
+    // Outlook's count comes from the hidden reader (its title often has none): a plain title just prompts a re-read.
+    if (name === 'outlook' && !m) { scheduleInboxRead(); return; }
     if (m) titleCounts.add(name);
     if (titleCounts.has(name)) {
       unread[name] = m ? Number(m[1]) : 0;
@@ -516,7 +630,15 @@ async function openFeedItem(id: string) {
 async function openMail(id: string, subject: string) {
   const wc = await readyApp('outlook');
   if (!wc) return false;
-  return !!(await wc.executeJavaScript(openItemScript('outlook', { id, text: subject })).catch(() => false));
+  const find = () => wc.executeJavaScript(openItemScript('outlook', { id, text: subject })).catch(() => false);
+  if (await find()) return true;
+  // An email (or the calendar) is open instead of the list: go back to the inbox, then find it.
+  await wc.loadURL(new URL('/mail/inbox', cfg.outlookUrl).toString()).catch(() => undefined);
+  for (let i = 0; i < 20; i++) {
+    if (await find()) return true;
+    await pause(500);
+  }
+  return false;
 }
 
 /** Bring an app forward wherever it lives: the panel if it's allowed there, otherwise full view. */
@@ -528,7 +650,23 @@ async function openWebApp(name: WebAppName) {
 
 // ---------- meetings and email (read from what Outlook shows you) ----------
 
-let calView: WebContentsView | null = null; // hidden: never shown, just keeps Outlook's day calendar open to read
+let calView: WebContentsView | null = null; // hidden: never shown; reads Outlook's calendar and inbox, whatever you do in the panel
+let readerQueue: Promise<unknown> = Promise.resolve();
+/** One job at a time on the hidden Outlook page (calendar, inbox, a meeting's join link). */
+function withReader<T>(fn: (wc: Electron.WebContents) => Promise<T>): Promise<T> {
+  if (!calView) {
+    prepareAppSession(WEB_APPS.outlook.partition);
+    calView = new WebContentsView({ webPreferences: { partition: WEB_APPS.outlook.partition, backgroundThrottling: false } });
+    guardFocus(calView.webContents);
+    calView.webContents.setAudioMuted(true);
+    calView.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
+  }
+  const wc = calView.webContents;
+  const run = readerQueue.then(() => fn(wc), () => fn(wc));
+  readerQueue = run.catch(() => undefined);
+  return run;
+}
+
 async function refreshCalendar() {
   const today = new Date();
   try {
@@ -538,23 +676,19 @@ async function refreshCalendar() {
       state.meetings = meetingsFromIcs(await res.text(), today);
       state.calendar = { source: 'ics', signIn: false, status: `${state.meetings.length} today from your published calendar`, updated: new Date().toISOString() };
     } else if (cfg.readCalendar) {
-      if (!calView) {
-        prepareAppSession(WEB_APPS.outlook.partition);
-        calView = new WebContentsView({ webPreferences: { partition: WEB_APPS.outlook.partition, backgroundThrottling: false } });
-        guardFocus(calView.webContents);
-        calView.webContents.setAudioMuted(true);
-        calView.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
-      }
       const url = new URL('/calendar/view/day', cfg.outlookUrl).toString();
-      await calView.webContents.loadURL(url).catch(() => undefined);
-      // Outlook draws the calendar after loading; give it up to 20 s.
-      let labels: string[] = [];
-      for (let i = 0; i < 40 && !labels.length; i++) {
-        labels = await calView.webContents.executeJavaScript(READ_CALENDAR).catch(() => []);
-        if (!labels.length) await new Promise((r) => setTimeout(r, 500));
-      }
+      const { labels, finalUrl } = await withReader(async (wc) => {
+        await wc.loadURL(url).catch(() => undefined);
+        // Outlook draws the calendar after loading; give it up to 20 s.
+        let found: string[] = [];
+        for (let i = 0; i < 40 && !found.length; i++) {
+          found = await wc.executeJavaScript(READ_CALENDAR).catch(() => []);
+          if (!found.length) await pause(500);
+        }
+        return { labels: found, finalUrl: wc.getURL() };
+      });
       // Outlook may move to a new address (outlook.cloud.microsoft); only a sign-in page means signed out.
-      const host = new URL(calView.webContents.getURL() || url).host;
+      const host = new URL(finalUrl || url).host;
       if (/(^|\.)(login\.microsoftonline\.com|login\.live\.com|login\.microsoft\.com)$/.test(host) || (!labels.length && !/outlook|cloud\.microsoft|office/.test(host))) {
         state.calendar = { source: null, status: 'Sign in to Microsoft 365, then your meetings will appear here.', updated: null, signIn: true };
       } else {
@@ -569,6 +703,7 @@ async function refreshCalendar() {
     state.calendar = { ...state.calendar, status: `Couldn't read meetings: ${(e as Error).message}` };
   }
   push();
+  if (cfg.readInbox && !state.calendar.signIn) scheduleInboxRead();
 }
 
 let inboxTimer: NodeJS.Timeout | null = null;
@@ -576,15 +711,26 @@ function scheduleInboxRead() {
   if (inboxTimer) return;
   inboxTimer = setTimeout(() => { inboxTimer = null; void readInbox(); }, 3000);
 }
+/** Reads the inbox and its unread count on the hidden Outlook page, so an email open in the panel doesn't get in the way. */
 async function readInbox() {
   if (!cfg.readInbox) { state.inbox = []; state.inboxStatus = ''; return; }
-  const wc = appViews.get('outlook')?.webContents;
-  if (!wc) { state.inboxStatus = 'Open Outlook once to show your email here.'; return push(); }
-  const items = await wc.executeJavaScript(READ_INBOX).catch(() => null);
-  if (!items) return; // Outlook isn't showing a message list right now (e.g. you're in the calendar): keep the last one
-  const mail = parseMailItems(items);
+  const r = await withReader(async (wc) => {
+    await wc.loadURL(new URL('/mail/inbox', cfg.outlookUrl).toString()).catch(() => undefined);
+    if (isMsLogin(wc.getURL())) return null;
+    let items: unknown[] | null = null;
+    for (let i = 0; i < 40 && !items; i++) {
+      items = await wc.executeJavaScript(READ_INBOX).catch(() => null);
+      if (!items) await pause(500);
+    }
+    const count = await wc.executeJavaScript(READ_UNREAD).catch(() => null);
+    return { items, count: typeof count === 'number' ? count : null };
+  });
+  if (!r) return; // signed out: Today shows the sign-in button
+  if (r.count !== null) { unread.outlook = r.count; titleCounts.add('outlook'); }
+  if (!r.items) { state.inboxStatus = 'Couldn\'t find Outlook\'s message list (its layout may have changed).'; return push(); }
+  const mail = parseMailItems(r.items as Parameters<typeof parseMailItems>[0]);
   state.inbox = mail.slice(0, 20);
-  state.inboxStatus = items.length && !mail.length ? 'Couldn\'t read Outlook\'s message list (its layout may have changed).' : '';
+  state.inboxStatus = r.items.length && !mail.length ? 'Couldn\'t read Outlook\'s message list (its layout may have changed).' : '';
   push();
 }
 
@@ -1070,6 +1216,15 @@ async function runSelfTest() {
   bwCheck.push({ name: 'API key', ok: bw.hasApiKey() ? true : null, detail: bw.hasApiKey() ? 'Saved' : 'Not saved (only needed if the CLI is logged out)' });
   state.selfTest.results.push({ env: 'Bitwarden', checks: bwCheck });
   push();
+  // Microsoft 365: which login it would use, and how the last sign-in went.
+  const m365: Check[] = [];
+  if (bw.unlocked) {
+    try { const it = await msItem(); m365.push({ name: 'Bitwarden login', ok: true, detail: `From "${it.name}" (${it.username})` }); } catch (e) { m365.push({ name: 'Bitwarden login', ok: false, detail: (e as Error).message }); }
+  }
+  const tail = msLogTail(3);
+  m365.push({ name: 'Last sign-in', ok: null, detail: tail.length ? tail.join(' · ') : 'No auto sign-in tried yet' });
+  state.selfTest.results.push({ env: 'Microsoft 365', checks: m365 });
+  push();
   for (const env of cfg.envs) {
     const checks: Check[] = [];
     if (bw.unlocked) {
@@ -1542,6 +1697,8 @@ function registerIpc() {
   handle('panel:resize', (w: number) => { store.data.panel.width = Math.round(w); if (!state.dragging) layout(); });
   handle('panel:pin', () => togglePin());
   handle('m365:signin', () => m365SignIn());
+  handle('meeting:open', (id: string) => openMeeting(String(id)));
+  handle('meeting:join', (id: string) => joinMeeting(String(id)));
   // Dev tools pinned to the sidebar.
   const pins = () => (store.data.pinnedTools ??= []);
   const setPins = (list: string[]) => { store.data.pinnedTools = [...new Set(list)].slice(0, 20); saveSoon(); push(); };

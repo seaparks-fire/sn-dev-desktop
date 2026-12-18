@@ -182,10 +182,14 @@ function start(cb) {
       const t = (ms) => new Date(Date.now() + ms).toLocaleTimeString('en-AU', { hour: 'numeric', minute: '2-digit' });
       const d = new Date().toLocaleDateString('en-AU', { weekday: 'long', day: 'numeric', month: 'long', year: 'numeric' });
       const labels = [
+        ...(log.calNow ? [`Stand-up, ${t(-5 * 60e3)} to ${t(10 * 60e3)}, ${d}, Microsoft Teams Meeting, Busy`] : []),
         `Sprint planning, ${t(3 * 60e3)} to ${t(33 * 60e3)}, ${d}, Microsoft Teams Meeting, Busy`,
         `Leave cover, all day, ${d}, Free`,
       ];
-      return send(200, 'text/html', page('Calendar', '<div id="cal"></div>', `setTimeout(() => { for (const l of ${JSON.stringify(labels)}) { const b = document.createElement('div'); b.setAttribute('role', 'button'); b.setAttribute('aria-label', l); b.textContent = l.split(',')[0]; document.getElementById('cal').append(b); } }, 400);`));
+      // Clicking an event opens its details, with a Teams join link for online ones (like Outlook's reading pane).
+      return send(200, 'text/html', page('Calendar', '<div id="cal"></div><div id="details"></div>', `setTimeout(() => { for (const l of ${JSON.stringify(labels)}) { const b = document.createElement('div'); b.setAttribute('role', 'button'); b.setAttribute('aria-label', l); b.textContent = l.split(',')[0];
+        b.onclick = () => { window.openedEvent = l.split(',')[0]; document.getElementById('details').innerHTML = '<h2>' + window.openedEvent + '</h2>' + (/Teams/.test(l) ? '<a href="' + location.origin + '/l/meetup-join/' + encodeURIComponent(window.openedEvent) + '">Join</a>' : ''); };
+        document.getElementById('cal').append(b); } }, 400);`));
     }
     if (url.pathname === '/cal.ics') {
       const z = (d) => d.toISOString().replace(/[-:]/g, '').slice(0, 15) + 'Z';
@@ -213,18 +217,22 @@ function start(cb) {
           };
         </script>`);
     }
-    if (url.pathname === '/outlook' || url.pathname === '/teams') {
-      const app = url.pathname.slice(1);
-      const inbox = app === 'outlook' ? '<div role="listbox"><div role="option" aria-label="Unread Sam Analyst RE: allowance form" data-convid="c1">Sam Analyst<br>RE: allowance form<br>10:42 am<br>Can you check the cost centre default?</div><div role="option" aria-label="Pat Caller Contractor access" data-convid="c2">Pat Caller<br>Contractor access<br>Yesterday<br>Thanks, all working now.</div></div>'
+    if (url.pathname === '/test-unread') { log.unread = Number(url.searchParams.get('n')); return send(200, 'text/plain', 'ok'); }
+    if (url.pathname === '/test-cal') { log.calNow = url.searchParams.get('now') === '1'; return send(200, 'text/plain', 'ok'); }
+    if (url.pathname.startsWith('/l/meetup-join/')) return send(200, 'text/html', page('Meeting lobby', '<h1 id="lobby">Meeting lobby</h1>'));
+    if (url.pathname === '/outlook' || url.pathname === '/teams' || url.pathname === '/mail/inbox') {
+      const app = url.pathname === '/teams' ? 'teams' : 'outlook';
+      const inbox = app === 'outlook' ? `<div role="tree"><div role="treeitem" aria-label="Inbox ${log.unread ?? 4} unread">Inbox ${log.unread ?? 4}</div></div>` + '<div role="listbox"><div role="option" aria-label="Unread Sam Analyst RE: allowance form" data-convid="c1">Sam Analyst<br>RE: allowance form<br>10:42 am<br>Can you check the cost centre default?</div><div role="option" aria-label="Pat Caller Contractor access" data-convid="c2">Pat Caller<br>Contractor access<br>Yesterday<br>Thanks, all working now.</div></div>'
         // Teams' chat list: chats inside a folder, like Favourites.
         : '<div role="tree"><div role="treeitem" aria-label="Favourites">Favourites<div role="treeitem">Pat Caller</div><div role="treeitem">Sam Analyst</div></div></div>';
+      const alertOnLoad = url.pathname !== '/mail/inbox'; // the inbox page is only read, not a new arrival
       return send(200, 'text/html', page(app, `Fake ${app}${inbox}`, `
-        setTimeout(() => {
+        // Which chat or email got opened.
+        document.addEventListener('click', (e) => { const t = e.target.closest('[role="option"], [role="treeitem"]'); if (t) window.opened = t.dataset.convid || t.firstChild.textContent.trim(); });
+        if (${alertOnLoad}) setTimeout(() => {
           document.title = '(3) ${app}';
           window.lastNote = new Notification('${app === 'teams' ? 'Sam Analyst' : 'New email from Sam'}', { body: '${app === 'teams' ? 'Can you look at the allowance form?' : 'RE: allowance form'}' });
           window.lastNote.onclick = () => { window.clicked = true; };
-          // Which chat or email got opened.
-          document.addEventListener('click', (e) => { const t = e.target.closest('[role="option"], [role="treeitem"]'); if (t) window.opened = t.dataset.convid || t.firstChild.textContent.trim(); });
         }, 300);`));
     }
     if (url.pathname === '/prod' || url.pathname === '/prod/') {

@@ -2,7 +2,8 @@
 // and work out next meeting / meeting load / dev time left. No Electron imports, so it's unit tested.
 import ical, { VEvent } from 'node-ical';
 
-export interface Meeting { id: string; title: string; start: string; end: string; allDay: boolean; online: boolean }
+/** label: Outlook's own description of the event, used to find and open it again. */
+export interface Meeting { id: string; title: string; start: string; end: string; allDay: boolean; online: boolean; label?: string }
 export interface Mail { id: string; from: string; subject: string; when: string; unread: boolean; preview: string }
 
 const MONTHS = ['january', 'february', 'march', 'april', 'may', 'june', 'july', 'august', 'september', 'october', 'november', 'december'];
@@ -40,7 +41,7 @@ export function parseEventLabel(label: string, day: Date): Meeting | null {
   if (allDay) {
     const start = new Date(d);
     const end = new Date(d); end.setDate(end.getDate() + 1);
-    return { id: `${allDay[1]}|${start.toISOString()}`, title: allDay[1].trim(), start: start.toISOString(), end: end.toISOString(), allDay: true, online };
+    return { id: `${allDay[1]}|${start.toISOString()}`, title: allDay[1].trim(), start: start.toISOString(), end: end.toISOString(), allDay: true, online, label };
   }
   const m = text.match(new RegExp(`^(.*?),\\s*${TIME}\\s*(?:to|-|–)\\s*${TIME}`, 'i'));
   if (!m || !m[1].trim()) return null;
@@ -51,7 +52,7 @@ export function parseEventLabel(label: string, day: Date): Meeting | null {
   if (e <= s) e += 24 * 60; // runs past midnight
   const start = new Date(d.getFullYear(), d.getMonth(), d.getDate(), 0, s);
   const end = new Date(d.getFullYear(), d.getMonth(), d.getDate(), 0, e);
-  return { id: `${title.trim()}|${start.toISOString()}`, title: title.trim(), start: start.toISOString(), end: end.toISOString(), allDay: false, online };
+  return { id: `${title.trim()}|${start.toISOString()}`, title: title.trim(), start: start.toISOString(), end: end.toISOString(), allDay: false, online, label };
 }
 
 export function meetingsFromLabels(labels: string[], day: Date): Meeting[] {
@@ -181,3 +182,36 @@ export function openItemScript(app: 'teams' | 'outlook', key: { id?: string; tex
     return true;
   })()`;
 }
+
+/** Runs inside Outlook: the Inbox's unread count from the folder list ("Inbox 12" / "Inbox, 12 unread"), else unread rows, else null. */
+export const READ_UNREAD = `(() => {
+  const folders = [...document.querySelectorAll('[role="treeitem"], [role="option"], a, div[title]')];
+  for (const f of folders) {
+    const l = (f.getAttribute('aria-label') || f.getAttribute('title') || f.innerText || '').replace(/\\s+/g, ' ').trim();
+    if (!/^inbox\\b/i.test(l) || l.length > 60) continue;
+    const m = l.match(/(\\d+)\\s*unread/i) || l.match(/^inbox[,\\s]+(\\d+)\\b/i);
+    return m ? Number(m[1]) : 0;
+  }
+  const list = document.querySelector('[role="listbox"]') || document.querySelector('[role="grid"]');
+  if (!list) return null;
+  return [...list.querySelectorAll('[role="option"], [role="row"]')].filter((r) => /^unread\\b/i.test(r.getAttribute('aria-label') || '')).length;
+})()`;
+
+/** Runs inside Outlook's calendar: opens the event with this label (or, failing that, title). True if found. */
+export function openEventScript(label: string, title: string) {
+  return `(() => {
+    const label = ${JSON.stringify(label)}, title = ${JSON.stringify(title)};
+    const all = [...document.querySelectorAll('[aria-label]')];
+    const el = all.find((e) => e.getAttribute('aria-label') === label) || all.find((e) => (e.getAttribute('aria-label') || '').startsWith(title + ','));
+    if (!el) return false;
+    el.scrollIntoView({ block: 'center' });
+    el.click();
+    return true;
+  })()`;
+}
+
+/** Runs inside Outlook with an event open: its Teams join link, if it shows one. */
+export const READ_JOIN_LINK = `(() => {
+  const a = [...document.querySelectorAll('a[href]')].find((x) => /meetup-join|teams\\.(microsoft|live)\\.com\\/meet\\//i.test(x.href));
+  return a ? a.href : null;
+})()`;

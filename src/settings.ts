@@ -142,6 +142,8 @@ export const DEFAULTS = {
   teamsUrl: 'https://teams.microsoft.com/',
   m365AutoSignIn: true,
   m365BitwardenItem: '',
+  /** Your organisation's own sign-in page, if Microsoft hands over to one (e.g. sts.example.gov.au). Comma-separated. */
+  m365SignInHosts: '',
   loadAppsInBackground: true,
   presenceKeepAlive: true,
   presenceIdleMinutes: 15,
@@ -283,7 +285,8 @@ export const SCHEMA: { id: string; title: string; items: SettingDef[] }[] = [
     { key: 'outlookUrl', label: 'Outlook address', type: 'url', restart: true },
     { key: 'teamsUrl', label: 'Teams address', type: 'url', restart: true },
     { key: 'm365AutoSignIn', label: 'Sign in to Microsoft 365 from Bitwarden', type: 'bool', help: 'Fills your email and password on Microsoft\'s own sign-in page only. You still approve any Authenticator prompt.' },
-    { key: 'm365BitwardenItem', label: 'Bitwarden item for Microsoft 365', type: 'text', help: 'Its name. Leave empty to find it by its website, login.microsoftonline.com.' },
+    { key: 'm365BitwardenItem', label: 'Bitwarden item for Microsoft 365', type: 'text', help: 'Its name. Leave empty to find it by website (Microsoft sign-in, Outlook or Office addresses).' },
+    { key: 'm365SignInHosts', label: 'Also sign in on these pages', type: 'text', help: 'Only if Microsoft passes you to your organisation\'s own sign-in page: its address, e.g. sts.example.gov.au. Comma-separated.' },
     { key: 'loadAppsInBackground', label: 'Load Outlook and Teams at startup', type: 'bool', help: 'Needed for notifications before you first open them.' },
     { key: 'presenceKeepAlive', label: 'Keep Teams Available while I\'m using the PC', type: 'bool' },
     { key: 'presenceIdleMinutes', label: 'Go Away after I\'m idle for', type: 'number', min: 1, max: 60, unit: 'min' },

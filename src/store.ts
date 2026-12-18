@@ -37,6 +37,8 @@ export interface Data {
   history: HistoryItem[];
   /** Dev tools pinned to the sidebar, in order. */
   pinnedTools: string[];
+  /** Where the meeting window was last. */
+  meetingBounds?: { x: number; y: number; width: number; height: number };
   session: Session;
   bookmarksBar: boolean;
   sidebarCollapsed: boolean;
