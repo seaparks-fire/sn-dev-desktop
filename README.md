@@ -47,7 +47,13 @@ A personal Windows app for ServiceNow development: your environments in tabs wit
 - **Wrap up:** at your finishing time on a day you logged time, one nudge to stop the timer and grab the day's summary.
 - **Undo:** deleting a to-do, snippet, saved request or release checklist shows an Undo button for 10 seconds.
 
-**My work:** your requested items (RITMs), `sc_task` and incidents from PROD, read-only.
+**My work:** your requested items (RITMs), `sc_task` and incidents from PROD, read-only. Variables show their display values (references, choices, lists); multi-row sets show as a table; SLAs count down with a heads-up before a breach. Group queue tickets load their details when you open one.
+
+**Browser extras:** update set + scope chip per environment (amber in Default), clone warning from PROD's clone history, split view, History (Ctrl+H), readable tab titles with page icons, a red frame on PROD.
+
+**Notes:** formatted notes (checklists, code blocks, tables) on jobs and on their own; archive, restore, and copy for a ServiceNow work note.
+
+**Meetings:** Now and Next in the sidebar; click to open the event in Outlook; Join opens the meeting in its own window.
 - Each job shows its catalog variables, notes and attachments, plus your private notes
 - The **group queue**
 - Claude buttons: **Analyse**, **Draft test steps**, **Draft update**
@@ -125,7 +131,7 @@ A personal Windows app for ServiceNow development: your environments in tabs wit
 
 ## Developing
 
-- `npm test`: build, a syntax check of the page scripts, 23 unit tests, then **109 end-to-end checks** against `test/fake-sn.js` and `test/fake-bw.js`. It needs a display (`xvfb-run` on Linux). Set `SNDD_VERBOSE=1` for full results; screenshots are saved for each run.
+- `npm test`: build, a syntax check of the page scripts, 23 unit tests, then **135 end-to-end checks** against `test/fake-sn.js` and `test/fake-bw.js`. It needs a display (`xvfb-run` on Linux). Set `SNDD_VERBOSE=1` for full results; screenshots are saved for each run.
 - **Code layout:**
   - `src/main.ts`: windows, layout, IPC
   - `src/tabs.ts`: browser tabs
